@@ -161,9 +161,9 @@ Root `npm run dev` uses **concurrently** so both start with one command. That’
 
 ## The video path (resources)
 
-Videos live in `/resources`.
+Videos (and optional subtitle files) live in `/resources`.
 
-Backend picks a file in this order when it starts:
+Backend picks a video file in this order when it starts:
 
 1. `.mp4` (best for browsers)
 2. `.webm` / `.ogg`
@@ -180,6 +180,36 @@ Server can deliver any file. Browser may still refuse to decode it.
 
 ---
 
+## Learning hook: SRT → VTT on boot
+
+A **hook** here means: “when the server starts, automatically do a small prep step before serving traffic.”
+
+Browsers do **not** understand `.srt` subtitle files in a normal `<video>` + `<track>` setup. They understand **WebVTT** (`.vtt`).
+
+So on backend boot (`backend/srtToVtt.js`):
+
+1. Scan `/resources` for every `.srt`
+2. Write a sibling `.vtt` (same name, different extension)
+3. Skip rewrite if the `.vtt` is already newer than the `.srt` (idempotent)
+4. Match the best `.vtt` to the chosen video by title similarity (release tags like `1080p` / `x264` are ignored)
+5. Expose it at `GET /subtitles` (`Content-Type: text/vtt`)
+
+The frontend asks `GET /meta` once, and if subtitles exist, mounts:
+
+```html
+<track kind="subtitles" srclang="en" label="English" src="http://localhost:5000/subtitles" default />
+```
+
+Turn captions on with the player’s **CC** control.
+
+Why this is a great first hook:
+
+- Pure text transform (comma → period in timestamps + `WEBVTT` header)
+- No ffmpeg, no queue, no database
+- Same pattern you’d later use for “on boot / on file drop → convert MKV to MP4”
+
+---
+
 ## Mental model: this is still “an API call”
 
 | Everyday API | This project |
@@ -188,6 +218,8 @@ Server can deliver any file. Browser may still refuse to decode it.
 | `Content-Type: application/json` | `Content-Type: video/mp4` |
 | Client parses JSON | `<video>` decodes frames |
 | Optional auth headers | Optional `Range` header |
+| Nested resource URL | `GET /subtitles` returns WebVTT text |
+| Discovery endpoint | `GET /meta` returns `{ video, subtitles, subtitleUrl }` |
 
 Same HTTP ideas. Different payload.
 
@@ -206,6 +238,10 @@ npm run dev --prefix frontend
 
 - Frontend: http://localhost:5173
 - Video API: http://localhost:5000/video
+- Meta API: http://localhost:5000/meta
+- Subtitles: http://localhost:5000/subtitles
+
+Drop matching `.srt` files next to your video in `/resources`. Restart the backend so the boot hook can rebuild `.vtt`.
 
 ---
 
@@ -219,6 +255,9 @@ npm run dev --prefix frontend
 | CORS | Browser rule + server headers so FE can call BE on another origin |
 | Stream | Read/send data in pieces, not all at once |
 | Range / 206 | “Send only these bytes” |
+| Hook | Work that runs automatically at a lifecycle moment (here: server boot) |
+| SRT | Common subtitle text format (not native to HTML5 `<track>`) |
+| WebVTT / VTT | Browser-native subtitle format for `<track>` |
 | Vue | UI framework driven by state |
 | `ref` | Reactive variable in Vue |
 | Vite | Dev server / build tool for the frontend |
@@ -229,8 +268,9 @@ npm run dev --prefix frontend
 
 ## What you might add later (not built yet)
 
-- A convert hook: watch `/resources` for `.mkv` → write `.mp4`
+- A convert hook: watch `/resources` for `.mkv` → write `.mp4` (same idea as SRT→VTT, heavier tool)
+- File watcher so new `.srt` files convert without restarting
 - Multiple videos + an API like `GET /videos` that returns a list
 - Auth, titles, thumbnails from a database
 
-None of that changes the core lesson: **FE asks, BE streams bytes, browser plays.**
+None of that changes the core lesson: **FE asks, BE streams bytes, browser plays** (and optional captions ride along as another HTTP resource).

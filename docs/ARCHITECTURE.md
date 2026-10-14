@@ -12,16 +12,16 @@ Deep dive into how this local VOD prototype is built, how HTTP byte-range stream
 │                                                                         │
 │  ┌──────────────────────┐         HTTP          ┌────────────────────┐  │
 │  │  Vite + Vue 3        │  localhost:5173 ───►  │  Express (Node)    │  │
-│  │  Tailwind CSS v4     │  GET /video           │  server.js :5000   │  │
-│  │  <video src=...>     │  Range: bytes=…       │                    │  │
-│  └──────────────────────┘  ◄── 206 Partial ───  │  fs.createReadStream│  │
-│           ▲                                     │  → pipe(res)        │  │
-│           │                                     └─────────┬──────────┘  │
+│  │  Tailwind CSS v4     │  GET /meta            │  server.js :5000   │  │
+│  │  <video> + <track>   │  GET /video (Range)   │  boot: SRT → VTT   │  │
+│  └──────────────────────┘  GET /subtitles       │  fs streams        │  │
+│           ▲                 ◄── 206 / text/vtt  └─────────┬──────────┘  │
 │           │                                               │             │
 │           │                                               ▼             │
 │           │                                     ┌────────────────────┐  │
-│           │                                     │  /resources/*.mp4  │  │
-│           │                                     │  (or .webm/.mkv)   │  │
+│           │                                     │  /resources        │  │
+│           │                                     │  *.mp4 + *.srt     │  │
+│           │                                     │  → generated *.vtt │  │
 │           │                                     └────────────────────┘  │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
@@ -30,8 +30,8 @@ Two independently running Node processes, coordinated only by HTTP:
 
 | Process | Package manager entry | Port | Responsibility |
 | --- | --- | --- | --- |
-| Backend | `backend/server.js` via `npm start --prefix backend` | `5000` | File discovery, CORS, Range parsing, streaming I/O |
-| Frontend | Vite via `npm run dev --prefix frontend` | `5173` | UI, player mount, media element that issues Range GETs |
+| Backend | `backend/server.js` via `npm start --prefix backend` | `5000` | Boot hooks, file discovery, CORS, Range streaming, VTT serve |
+| Frontend | Vite via `npm run dev --prefix frontend` | `5173` | UI, `/meta` discovery, `<video>` + optional `<track>` |
 | Orchestrator | root `concurrently` | — | Spawns both; no business logic |
 
 There is no shared memory, message bus, or reverse proxy in this prototype. Cross-origin browser rules apply because the UI origin (`http://localhost:5173`) differs from the media origin (`http://localhost:5000`).
@@ -43,7 +43,8 @@ There is no shared memory, message bus, or reverse proxy in this prototype. Cros
 ```
 vod-dev-main/
 ├── backend/
-│   ├── server.js          # sole HTTP surface
+│   ├── server.js          # HTTP surface + boot orchestration
+│   ├── srtToVtt.js        # SRT→VTT convert + subtitle↔video matching
 │   ├── package.json       # express, cors (CommonJS)
 │   └── sample.mp4         # legacy path; superseded by /resources (gitignored)
 ├── frontend/
@@ -53,8 +54,8 @@ vod-dev-main/
 │   └── src/
 │       ├── main.js        # createApp(App).mount('#app')
 │       ├── style.css      # @import 'tailwindcss' + Transition CSS
-│       └── App.vue        # player shell + reactive play state
-├── resources/             # source media (gitignored *.mp4 / *.mkv)
+│       └── App.vue        # player shell, /meta fetch, <track>
+├── resources/             # media + subs (gitignored *.mp4/*.mkv/*.srt/*.vtt)
 ├── docs/
 │   ├── HOW_IT_WORKS.md    # elementary
 │   └── ARCHITECTURE.md    # this file
@@ -225,6 +226,48 @@ Each Range request opens its own `ReadStream`. Multiple players / seeks = multip
 
 This server does **not** emit `ETag`, `Last-Modified`, or `Cache-Control`. Every seek re-hits disk.
 
+### 3.8 Boot hook: SRT → WebVTT (`srtToVtt.js`)
+
+Educational **lifecycle hook**: work that runs once at process start, before `app.listen`, to prepare assets the browser can consume.
+
+#### Why convert
+
+| Format | HTML5 `<track>` |
+| --- | --- |
+| SubRip (`.srt`) | Not natively supported |
+| WebVTT (`.vtt`) | Supported (`kind="subtitles"`) |
+
+Conversion is a pure text transform:
+
+1. Strip UTF-8 BOM if present; normalize newlines to `\n`
+2. Rewrite cue times: `HH:MM:SS,mmm` → `HH:MM:SS.mmm` (comma → period)
+3. Prefix `WEBVTT\n\n`
+4. Write sibling `basename.vtt` next to `basename.srt`
+
+Idempotency: if `.vtt` exists and `mtime >= .srt mtime`, skip rewrite.
+
+#### Video ↔ subtitle matching
+
+Release filenames rarely share an exact stem:
+
+```
+Puss.In.Boots....x264....[YTS.MX].mp4
+Puss.in.Boots....x265-RARBG-English.srt
+```
+
+`normalizeStem()` lowercases, strips bracket/paren tags and common release tokens (`1080p`, `x264`, `bluray`, …), then collapses separators to spaces. `resolveSubtitleForVideo()` scores token overlap and picks the best `.vtt` (threshold `>= 0.5` when multiple exist; sole `.vtt` wins by default).
+
+#### HTTP surface
+
+| Route | Response |
+| --- | --- |
+| `GET /meta` | JSON `{ video, subtitles, subtitleUrl }` for FE discovery |
+| `GET /subtitles` | `text/vtt; charset=utf-8` stream of the matched file, or `404` |
+
+Matching is bound at boot alongside `VIDEO_PATH` / `SUBTITLE_PATH` — restart after dropping new `.srt` files (same constraint as video resolution until a watcher exists).
+
+This is the lightweight template for a future MKV→MP4 hook: same “scan resources → write derived artifact → serve derived form” shape, heavier toolchain (`ffmpeg`).
+
 ---
 
 ## 4. Frontend: Vue 3 + Vite + Tailwind
@@ -239,19 +282,23 @@ This server does **not** emit `ETag`, `Last-Modified`, or `Cache-Control`. Every
 
 ```js
 const STREAM_URL = 'http://localhost:5000/video'
+const META_URL = 'http://localhost:5000/meta'
 const playing = ref(false)
+const subtitleUrl = ref(null)
 
-function playVideo() {
-  playing.value = true
-}
+onMounted(async () => {
+  const meta = await fetch(META_URL).then((r) => r.json())
+  if (meta.subtitles) subtitleUrl.value = meta.subtitleUrl
+})
 ```
 
 | State | DOM | Network |
 | --- | --- | --- |
+| mount | Thumbnail card | `GET /meta` (subtitle discovery) |
 | `playing === false` | Thumbnail `<button>` | No media request |
-| `playing === true` | `<video :src="STREAM_URL" controls autoplay playsinline>` | Browser media stack issues GETs (often with `Range`) |
+| `playing === true` | `<video>` (+ optional `<track>`) | Range GETs to `/video`; `GET /subtitles` for cues |
 
-Lazy mount matters: the video element is not in the DOM until click, so the multi-GB progressive download does not start on page load.
+Lazy video mount matters: the media element is not in the DOM until click, so the multi-GB progressive download does not start on page load. Meta is cheap JSON and is fetched on mount.
 
 ### 4.3 Vue Transition (`mode="out-in"`)
 
@@ -269,12 +316,16 @@ CSS hooks in `style.css` (`.player-enter-*` / `.player-leave-*`) animate opacity
 
 | Attribute | Effect |
 | --- | --- |
-| `controls` | Native chrome (seek bar, volume, fullscreen) |
+| `controls` | Native chrome (seek bar, volume, fullscreen, **CC**) |
 | `autoplay` | Attempt play on insert (may be muted-policy dependent; local HTTP usually OK after user gesture) |
 | `playsinline` | Avoid forced fullscreen on mobile WebKit |
+| `crossorigin="anonymous"` | Allow the media element to fetch cross-origin tracks/subtitles under CORS |
 | `:src` | Absolute cross-origin URL to Express |
+| `<track kind="subtitles" default>` | Loads WebVTT; enable via CC in native controls |
 
 User gesture path: click → state flip → video mount → autoplay. That click generally satisfies autoplay policy.
+
+`crossorigin` matters here because `<video src>` and `<track src>` are both on `:5000` while the page is on `:5173`. Without CORS-friendly credentials mode + backend `cors`, some browsers fail to apply cues.
 
 ### 4.5 What the browser does after `<video src>` is set
 
@@ -307,24 +358,35 @@ Utility-first layout in the SFC template (`bg-zinc-950`, `aspect-video`, `backdr
 ## 5. End-to-end request timeline
 
 ```
+Backend boot
+  → convertAllSrtInDir(/resources)   # SRT → VTT hook
+  → resolveVideoPath / resolveSubtitleForVideo
+  → listen :5000
+
+Page load
+  → GET /meta → { subtitles, subtitleUrl }
+
 User clicks Play
   → playing = true
-  → <video> mounts with src=http://localhost:5000/video
+  → <video> mounts (+ <track> if subtitleUrl)
   → Media element: GET /video (Range)
   → Express: parse Range, 206 + Content-Range, stream slice
-  → Demux / decode / paint frames
+  → If track present: GET /subtitles (text/vtt)
+  → Demux / decode / paint frames; TextTrack cues overlay
 User scrubber drag
   → Media element: new Range near target
   → Express: new ReadStream(start,end)
-  → Playback resumes near scrub point
+  → Playback resumes near scrub point; active cue updates from VTT
 ```
 
 Failure modes to distinguish when debugging:
 
 | Symptom | Likely layer |
 | --- | --- |
-| CORS error in console | `cors` / Origin / mixed content |
+| CORS error in console | `cors` / Origin / mixed content / missing `crossorigin` on `<video>` |
 | `404` JSON from `/video` | Empty `/resources` or unresolved path |
+| `404` from `/subtitles` | No matching `.vtt` / boot convert didn’t run |
+| Captions missing in CC menu | `/meta` said no subs, or `<track>` not mounted |
 | `416` | Bad Range math / client bug |
 | `206` but black player / decode error | Container/codec unsupported |
 | Play works, seek stalls | Missing/`moov` placement, slow disk, huge GOP |
@@ -418,16 +480,21 @@ curl -sI http://localhost:5000/video
 # Partial content
 curl -sI -H "Range: bytes=0-1023" http://localhost:5000/video
 # Expect: 206, Content-Range: bytes 0-1023/<size>, Content-Length: 1024
+
+# Subtitle discovery + body
+curl -s http://localhost:5000/meta
+curl -sI http://localhost:5000/subtitles
+# Expect: Content-Type: text/vtt
 ```
 
 ### Browser DevTools
 
-- **Network**: filter `video` / `media`; inspect `Range` request headers and `206` responses.
-- **Media** panel (Chromium): buffered ranges, decode errors.
+- **Network**: filter `video` / `media` / `subtitles`; inspect `Range` request headers and `206` responses; confirm VTT fetch.
+- **Media** panel (Chromium): buffered ranges, decode errors, text tracks.
 
 ### Process logs
 
-On boot, backend prints resolved absolute `Source:` path. If you still see an old file, the Node process was not restarted after changing `/resources`.
+On boot, backend prints `Converted SRT → VTT:` / `VTT up to date:`, then resolved `Source:` and `Subtitles:` paths. If you still see an old file, the Node process was not restarted after changing `/resources`.
 
 ---
 
@@ -435,29 +502,30 @@ On boot, backend prints resolved absolute `Source:` path. If you still see an ol
 
 Ordered by natural dependency:
 
-1. **Inventory API** — `GET /videos` → `[{ id, title, contentType, size }]`; `GET /video/:id` with safe id→path map.
-2. **Hot reload / watcher** — `fs.watch` on `/resources` to refresh catalog without full restart.
-3. **Transcode worker** — queue on `.mkv` arrival → H.264/AAC MP4 → emit sidecar metadata (duration, resolution via `ffprobe`).
-4. **Same-origin proxy** — Vite or nginx proxy `/video` → backend; drop hard-coded absolute URL; tighten CORS.
+1. **Hot reload / watcher** — `fs.watch` on `/resources` to reconvert SRT and refresh catalog without full restart.
+2. **Inventory API** — `GET /videos` → `[{ id, title, contentType, size, subtitleUrl }]`; `GET /video/:id` with safe id→path map.
+3. **Transcode worker** — same hook pattern as SRT→VTT, heavier: queue on `.mkv` → H.264/AAC MP4 via `ffmpeg`.
+4. **Same-origin proxy** — Vite or nginx proxy `/video` + `/subtitles` → backend; drop hard-coded absolute URLs; tighten CORS.
 5. **Caching validators** — `ETag` from inode/mtime/size; honor `If-Range`.
 6. **Adaptive streaming** — package to HLS (`m3u8` + TS/fMP4) or DASH; use `hls.js` where native HLS is absent.
 7. **MSE custom player** — fetch Ranges manually, append to `SourceBuffer` (gains control, loses free native controls complexity).
 
-None of these change the core invariant: **byte-accurate Range responses + browser-decodable media**.
+None of these change the core invariant: **byte-accurate Range responses + browser-decodable media** (+ optional WebVTT cues).
 
 ---
 
 ## 11. Mental model (compressed)
 
 ```
-UI state (Vue ref)
-  → mounts media element
+Boot hook (SRT → VTT)
+UI state (Vue ref) + /meta discovery
+  → mounts media element (+ <track>)
     → browser HTTP Range client
-      → Express route
-        → fs byte window
-          → 206 body
-            → demux/decode
-              → pixels + audio
+      → Express /video
+        → fs byte window → 206
+          → demux/decode → pixels + audio
+    → GET /subtitles (text/vtt)
+      → TextTrack cues
 ```
 
 Everything else (Tailwind, Vite HMR, concurrently, thumbnail Transition) is scaffolding around that pipe.

@@ -2,6 +2,10 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const cors = require('cors');
+const {
+  convertAllSrtInDir,
+  resolveSubtitleForVideo,
+} = require('./srtToVtt');
 
 const PORT = 5000;
 const RESOURCES_DIR = path.join(__dirname, '..', 'resources');
@@ -32,7 +36,17 @@ function contentTypeFor(filePath) {
   return CONTENT_TYPES[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
 }
 
+// --- Boot hook: SRT → VTT before we accept traffic ---
+const { converted, skipped } = convertAllSrtInDir(RESOURCES_DIR);
+for (const file of converted) {
+  console.log(`Converted SRT → VTT: ${path.basename(file)}`);
+}
+for (const file of skipped) {
+  console.log(`VTT up to date: ${path.basename(file)}`);
+}
+
 const VIDEO_PATH = resolveVideoPath();
+const SUBTITLE_PATH = resolveSubtitleForVideo(RESOURCES_DIR, VIDEO_PATH);
 
 const app = express();
 
@@ -42,6 +56,27 @@ app.use(
     exposedHeaders: ['Content-Range', 'Accept-Ranges', 'Content-Length'],
   })
 );
+
+/** Lightweight discovery so the UI knows whether to attach a <track>. */
+app.get('/meta', (_req, res) => {
+  res.json({
+    video: VIDEO_PATH ? path.basename(VIDEO_PATH) : null,
+    subtitles: Boolean(SUBTITLE_PATH && fs.existsSync(SUBTITLE_PATH)),
+    subtitleUrl: SUBTITLE_PATH ? 'http://localhost:5000/subtitles' : null,
+  });
+});
+
+app.get('/subtitles', (req, res) => {
+  if (!SUBTITLE_PATH || !fs.existsSync(SUBTITLE_PATH)) {
+    return res.status(404).json({
+      error: 'No matching .vtt subtitle for the current video in /resources.',
+    });
+  }
+
+  res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache');
+  fs.createReadStream(SUBTITLE_PATH).pipe(res);
+});
 
 app.get('/video', (req, res) => {
   if (!VIDEO_PATH || !fs.existsSync(VIDEO_PATH)) {
@@ -92,6 +127,7 @@ app.get('/video', (req, res) => {
 
 app.listen(PORT, () => {
   console.log(`VOD backend streaming on http://localhost:${PORT}/video`);
+  console.log(`Meta: http://localhost:${PORT}/meta`);
   if (VIDEO_PATH) {
     console.log(`Source: ${VIDEO_PATH}`);
     if (path.extname(VIDEO_PATH).toLowerCase() === '.mkv') {
@@ -99,5 +135,10 @@ app.listen(PORT, () => {
     }
   } else {
     console.warn('Warning: no video found in /resources');
+  }
+  if (SUBTITLE_PATH) {
+    console.log(`Subtitles: ${SUBTITLE_PATH}`);
+  } else {
+    console.log('Subtitles: none matched');
   }
 });

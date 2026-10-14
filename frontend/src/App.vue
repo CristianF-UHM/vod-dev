@@ -1,12 +1,28 @@
 <script setup>
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
 
 const STREAM_URL = 'http://localhost:5000/video'
+const META_URL = 'http://localhost:5000/meta'
+
 const playing = ref(false)
+const subtitleUrl = ref(null)
 
 function playVideo() {
   playing.value = true
 }
+
+onMounted(async () => {
+  try {
+    const res = await fetch(META_URL)
+    if (!res.ok) return
+    const meta = await res.json()
+    if (meta.subtitles && meta.subtitleUrl) {
+      subtitleUrl.value = meta.subtitleUrl
+    }
+  } catch {
+    // Backend may not be up yet; player still works without captions.
+  }
+})
 </script>
 
 <template>
@@ -42,6 +58,7 @@ function playVideo() {
       <p class="mb-10 max-w-2xl text-sm leading-6 text-zinc-400">
         Click the card to swap the thumbnail for an HTML5 player. The backend serves
         byte-range chunks so you can scrub the timeline immediately.
+        <span v-if="subtitleUrl"> Captions are available via the player’s CC control.</span>
       </p>
 
       <article
@@ -91,7 +108,17 @@ function playVideo() {
               controls
               autoplay
               playsinline
-            />
+              crossorigin="anonymous"
+            >
+              <track
+                v-if="subtitleUrl"
+                kind="subtitles"
+                srclang="en"
+                label="English"
+                :src="subtitleUrl"
+                default
+              />
+            </video>
           </Transition>
         </div>
 
@@ -100,6 +127,7 @@ function playVideo() {
             <h2 class="text-lg font-medium text-white">Night Drive</h2>
             <p class="mt-1 text-sm text-zinc-400">
               Range-request prototype · MP4 · HTTP 206 Partial Content
+              <template v-if="subtitleUrl"> · WebVTT captions</template>
             </p>
           </div>
           <span

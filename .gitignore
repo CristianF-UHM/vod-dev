@@ -1,0 +1,9 @@
+node_modules
+dist
+backend/sample.mp4
+resources/*.mkv
+resources/*.mp4
+resources/*.srt
+resources/*.vtt
+.DS_Store
+*.log

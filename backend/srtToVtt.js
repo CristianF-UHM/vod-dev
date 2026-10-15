@@ -1,10 +1,29 @@
+/**
+ * SRT → WebVTT boot hook
+ *
+ * Why this file exists:
+ *   HTML5 <track> understands WebVTT (.vtt), not SubRip (.srt).
+ *   On backend startup we convert every .srt in /resources to a sibling .vtt,
+ *   then match the best .vtt to the active video by title similarity.
+ *
+ * Sections:
+ *   1. Filename normalization (strip release tags for matching)
+ *   2. Text convert (SRT string → VTT string)
+ *   3. Filesystem convert (write .vtt beside .srt)
+ *   4. Resolve which .vtt belongs to a given video
+ *   5. Exports
+ */
+
 const fs = require('fs');
 const path = require('path');
 
-/**
- * Boot-time hook: convert every .srt in a folder to a sibling .vtt.
- * Browsers speak WebVTT natively via <track>; they do not speak SRT.
- */
+// ---------------------------------------------------------------------------
+// 1. Filename normalization — used only for video↔subtitle matching
+// ---------------------------------------------------------------------------
+// Release names rarely match exactly:
+//   Movie.Title.2022.1080p.BluRay.x264-[YTS].mp4
+//   Movie.Title.2022.1080p.BluRay.x265-English.srt
+// We strip noise so both normalize toward something like "movie title 2022".
 
 const RELEASE_NOISE =
   /\b(1080p|720p|480p|2160p|4k|bluray|blu-ray|webrip|web-dl|hdrip|x264|x265|h264|h265|hevc|aac|ac3|dts|opus|atmos|truehd|english|eng|yts|rarbg|mx|bdrip|brrip)\b/gi;
@@ -25,6 +44,7 @@ function tokenSet(stem) {
   return new Set(stem.split(' ').filter((t) => t.length > 1));
 }
 
+/** Fraction of shared tokens vs the smaller title (0…1). */
 function overlapScore(a, b) {
   const A = tokenSet(a);
   const B = tokenSet(b);
@@ -36,10 +56,16 @@ function overlapScore(a, b) {
   return hit / Math.min(A.size, B.size);
 }
 
-/** SRT uses comma fractional seconds; WebVTT uses a period. */
+// ---------------------------------------------------------------------------
+// 2. Text convert — pure string transform (no disk I/O)
+// ---------------------------------------------------------------------------
+// SRT cue times use a comma:  00:01:16,243
+// VTT cue times use a period: 00:01:16.243
+// VTT files must start with a WEBVTT header.
+
 function srtToVtt(srtText) {
   const body = srtText
-    .replace(/^\uFEFF/, '')
+    .replace(/^\uFEFF/, '') // strip UTF-8 BOM if present
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n')
     .replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2')
@@ -48,6 +74,14 @@ function srtToVtt(srtText) {
   return `WEBVTT\n\n${body}\n`;
 }
 
+// ---------------------------------------------------------------------------
+// 3. Filesystem convert — write sibling .vtt next to each .srt
+// ---------------------------------------------------------------------------
+
+/**
+ * Convert one .srt → .vtt beside it.
+ * Skips rewrite when the .vtt already exists and is newer (idempotent).
+ */
 function convertSrtFile(srtPath) {
   const vttPath = srtPath.replace(/\.srt$/i, '.vtt');
   const srtStat = fs.statSync(srtPath);
@@ -65,7 +99,7 @@ function convertSrtFile(srtPath) {
 }
 
 /**
- * Convert all .srt files under dir. Idempotent: skips when .vtt is newer.
+ * Convert every .srt under dir.
  * @returns {{ converted: string[], skipped: string[] }}
  */
 function convertAllSrtInDir(dir) {
@@ -90,9 +124,15 @@ function convertAllSrtInDir(dir) {
   return { converted, skipped };
 }
 
+// ---------------------------------------------------------------------------
+// 4. Resolve subtitle for a video
+// ---------------------------------------------------------------------------
+
 /**
- * Pick the best .vtt for a video by normalized title overlap.
- * Falls back to the only .vtt when there is exactly one.
+ * Pick the best .vtt for videoPath.
+ * - 0 files → null
+ * - 1 file  → that file
+ * - many    → highest title-overlap score (must be >= 0.5)
  */
 function resolveSubtitleForVideo(dir, videoPath) {
   if (!videoPath || !fs.existsSync(dir)) return null;
@@ -117,9 +157,12 @@ function resolveSubtitleForVideo(dir, videoPath) {
     }
   }
 
-  // Require a meaningful title overlap when multiple subtitle files exist.
   return bestScore >= 0.5 ? best : null;
 }
+
+// ---------------------------------------------------------------------------
+// 5. Exports — what server.js imports at boot
+// ---------------------------------------------------------------------------
 
 module.exports = {
   srtToVtt,

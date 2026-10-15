@@ -1,276 +1,175 @@
 # How this project works
 
-Elementary walkthrough of the stack and why each piece exists. Assumes you know frontend/backend and basic API calls, and want the fundamentals behind this VOD prototype.
+Elementary guide. Assumes you know frontend/backend and basic API calls.
+
+For implementation detail (Range parsing, codecs, CORS headers, etc.), see [ARCHITECTURE.md](./ARCHITECTURE.md).
 
 ---
 
-## The big picture
+## 1. Overview
+
+This is a **local video-on-demand (VOD) prototype**.
+
+| Piece | Role | Port |
+| --- | --- | --- |
+| Frontend (Vue + Vite) | UI and HTML5 player | `5173` |
+| Backend (Node + Express) | Streams video + captions from disk | `5000` |
+| `/resources` | Your local media files (not committed to git) | — |
 
 ```
-Browser (Vue app)  →  asks for video  →  Express server  →  reads file from disk  →  sends bytes back
-     port 5173                              port 5000
+You (browser)  →  Vue UI :5173  →  Express API :5000  →  /resources/*.mp4 (+ .srt → .vtt)
 ```
 
-1. You open the site in the browser.
-2. You click play.
-3. The `<video>` tag requests `http://localhost:5000/video`.
-4. The backend does **not** send the whole ~2GB file at once. It sends **pieces** (ranges) so you can scrub the timeline.
-
-That “ask for a piece of a file” behavior is still just an HTTP request — a special kind of API call with a **Range** header.
+Core idea: the player asks for the video over HTTP. The backend answers with **byte ranges** (pieces), not the whole multi-GB file at once. That is still “an API call” — just with video bytes instead of JSON.
 
 ---
 
-## What is Node.js?
+## 2. What happens when you hit Play
 
-**Node.js** = JavaScript that runs on your computer (not only in the browser).
+1. Open `http://localhost:5173`.
+2. Page loads → frontend calls `GET /meta` to learn if captions exist.
+3. Click the card → Vue swaps the thumbnail for a `<video>` tag.
+4. Browser requests `GET /video` (often with a `Range` header).
+5. Backend streams only the requested bytes (`206 Partial Content`).
+6. If captions exist, `<track>` loads `GET /subtitles` (WebVTT). Turn them on with the player’s **CC** control.
 
-- Browser JS: draws UI, reacts to clicks.
-- Node JS: opens files, listens on a port, serves data.
-
-We use Node so the backend can be written in JavaScript too.
+Scrubbing the timeline = more Range requests for different byte windows.
 
 ---
 
-## What is Express?
+## 3. Project layout (where things live)
 
-**Express** = a small library that makes writing a web server easier.
+```
+vod-dev-main/
+├── frontend/          # Vue UI (Vite runs this)
+├── backend/           # Express API (Node runs this)
+│   ├── server.js      # routes + middleware
+│   └── srtToVtt.js    # boot-time SRT → VTT conversion
+├── resources/         # put .mp4 and optional .srt here
+└── docs/              # this guide + architecture
+```
 
-Without Express you’d hand-write a lot of HTTP plumbing. With Express you say:
-
-- “When someone does `GET /video`, run this function.”
-
-That function is your **route** (one API endpoint).
-
-In this project:
-
-| Piece | Meaning |
+| Folder | Responsibility |
 | --- | --- |
-| `app.get('/video', ...)` | API endpoint for the video |
-| `cors` | Lets the frontend (port 5173) call the backend (port 5000) without the browser blocking it |
-| `fs` (built into Node) | Read the video file from disk as a **stream** (chunk by chunk) |
+| `frontend/` | Looks and clicks. Does **not** read video files from disk. |
+| `backend/` | Opens files, speaks HTTP, streams bytes. |
+| `resources/` | Source of truth for media. |
 
-### Why CORS?
-
-Browsers treat different ports as different “origins.”
-
-- Frontend: `http://localhost:5173`
-- Backend: `http://localhost:5000`
-
-Without `cors`, the browser may refuse the video request even if the server is fine. `cors` tells the browser: “it’s okay for this frontend to talk to this backend.”
+Two processes, two ports, talk only over HTTP.
 
 ---
 
-## HTTP Range requests (the streaming trick)
+## 4. Backend (port 5000)
 
-Normal download:
+**Where:** `backend/server.js`  
+**What:** Express app that serves three endpoints and one boot prep step.
 
-- Browser: “Give me the whole file.”
-- Server: `200 OK` + entire file.
+### 4.1 Boot (before listening)
 
-Streaming / scrubbing:
+When Node starts `server.js`:
 
-- Browser: “Give me bytes 1,000,000–2,000,000.”
-- Server: `206 Partial Content` + just that slice.
+1. Convert any `.srt` files in `/resources` into sibling `.vtt` files.
+2. Pick a video (prefer `.mp4`).
+3. Match a subtitle file to that video by similar title.
+4. Then start listening on port 5000.
 
-Headers involved:
+That conversion step is a simple **hook**: automatic work at startup. Browsers need **WebVTT** for `<track>`; they do not use `.srt` natively. Restart the backend after adding a new `.srt`.
 
-- Request: `Range: bytes=0-1023`
-- Response: `Content-Range: bytes 0-1023/2025797543`
-- Status: **206** (partial), not 200 (full)
+### 4.2 Middleware: CORS (sits in front of every route)
 
-Why it matters: without this, seeking in the video timeline is slow or broken, because the browser would need the whole file first.
+**Where in code:** near the top of `server.js`, `app.use(cors(...))` — **before** the route handlers.
 
-`fs.createReadStream(path, { start, end })` = “open the file and only read this byte window.”
+**Why here:** the browser treats `localhost:5173` and `localhost:5000` as different origins. Without CORS headers on responses, the browser can block the frontend from using the backend — even if Express is fine.
 
----
+Think of middleware as a checkpoint every request passes through first.
 
-## What is Vue 3?
+### 4.3 Routes (the API)
 
-**Vue** = a frontend framework for building UI with reusable pieces and **reactive state**.
-
-“Reactive” means: change a variable → the screen updates.
-
-In `App.vue`:
-
-```js
-const playing = ref(false)
-```
-
-- `playing === false` → show thumbnail + play button
-- click → `playing = true` → show `<video>`
-
-You don’t manually hide/show DOM nodes; Vue re-renders from that state.
-
-### `<script setup>`
-
-A shorter Vue 3 way to write a component’s logic. Stuff you declare at the top is available in the template.
-
-### Transition
-
-Vue’s `<Transition>` wraps the swap from thumbnail → video so it can fade/scale instead of popping instantly. Purely UI polish.
-
----
-
-## What is Vite?
-
-**Vite** = the frontend **dev server + bundler**.
-
-While you code:
-
-- Serves your Vue app (usually port 5173)
-- Hot-reloads when you save a file
-
-When you ship for real, Vite can also **build** the app into static files. For this prototype we mostly use `npm run dev`.
-
-Think of Vite as “the tool that runs and packages the frontend,” not the UI itself.
-
----
-
-## What is Tailwind CSS?
-
-**Tailwind** = utility CSS classes you put directly in HTML/Vue markup.
-
-Instead of:
-
-```css
-.card { background: #18181b; border-radius: 16px; }
-```
-
-You write:
-
-```html
-<div class="bg-zinc-900 rounded-2xl">
-```
-
-Why we used it: fast dark-mode layout without inventing a big custom CSS system. It’s styling only — not a framework like Vue.
-
----
-
-## Why two folders: `/backend` and `/frontend`?
-
-| Folder | Job |
+| Endpoint | Returns |
 | --- | --- |
-| `backend` | File access, HTTP API, streaming |
-| `frontend` | UI, clicks, showing the player |
+| `GET /meta` | Small JSON: which video, whether subtitles exist |
+| `GET /video` | Video bytes (full file or a Range slice) |
+| `GET /subtitles` | WebVTT caption text |
 
-Same machine, two processes, two ports. They talk over HTTP.
-
-Root `npm run dev` uses **concurrently** so both start with one command. That’s just a convenience script runner — not part of the video logic.
-
----
-
-## The video path (resources)
-
-Videos (and optional subtitle files) live in `/resources`.
-
-Backend picks a video file in this order when it starts:
-
-1. `.mp4` (best for browsers)
-2. `.webm` / `.ogg`
-3. `.mkv` (often won’t play in `<video>`)
-
-### Containers vs codecs (tiny fundamentals)
-
-- **Container** = the box (`.mp4`, `.mkv`)
-- **Codec** = how the video/audio is compressed (H.264, HEVC, AAC, Opus)
-
-Browsers care about both. HTML5 `<video>` likes **MP4 + H.264 + AAC**. MKV/HEVC often fails even if the server streams bytes correctly.
-
-Server can deliver any file. Browser may still refuse to decode it.
+`/video` streaming in one line: read a byte window from disk with `fs.createReadStream`, pipe it to the response. Status **206** means “here is part of the file.”
 
 ---
 
-## Learning hook: SRT → VTT on boot
+## 5. Frontend (port 5173)
 
-A **hook** here means: “when the server starts, automatically do a small prep step before serving traffic.”
+**Where:** `frontend/src/App.vue`  
+**Tools:**
 
-Browsers do **not** understand `.srt` subtitle files in a normal `<video>` + `<track>` setup. They understand **WebVTT** (`.vtt`).
-
-So on backend boot (`backend/srtToVtt.js`):
-
-1. Scan `/resources` for every `.srt`
-2. Write a sibling `.vtt` (same name, different extension)
-3. Skip rewrite if the `.vtt` is already newer than the `.srt` (idempotent)
-4. Match the best `.vtt` to the chosen video by title similarity (release tags like `1080p` / `x264` are ignored)
-5. Expose it at `GET /subtitles` (`Content-Type: text/vtt`)
-
-The frontend asks `GET /meta` once, and if subtitles exist, mounts:
-
-```html
-<track kind="subtitles" srclang="en" label="English" src="http://localhost:5000/subtitles" default />
-```
-
-Turn captions on with the player’s **CC** control.
-
-Why this is a great first hook:
-
-- Pure text transform (comma → period in timestamps + `WEBVTT` header)
-- No ffmpeg, no queue, no database
-- Same pattern you’d later use for “on boot / on file drop → convert MKV to MP4”
-
----
-
-## Mental model: this is still “an API call”
-
-| Everyday API | This project |
+| Tool | Job |
 | --- | --- |
-| `GET /users` returns JSON | `GET /video` returns video bytes |
-| `Content-Type: application/json` | `Content-Type: video/mp4` |
-| Client parses JSON | `<video>` decodes frames |
-| Optional auth headers | Optional `Range` header |
-| Nested resource URL | `GET /subtitles` returns WebVTT text |
-| Discovery endpoint | `GET /meta` returns `{ video, subtitles, subtitleUrl }` |
+| **Vue 3** | UI + reactive state (`playing` false → thumbnail; true → `<video>`) |
+| **Vite** | Dev server that serves the Vue app and hot-reloads on save |
+| **Tailwind** | Utility CSS classes for the dark layout |
 
-Same HTTP ideas. Different payload.
+The frontend never opens `/resources` itself. It only calls backend URLs.
+
+Optional captions: if `/meta` says subtitles exist, Vue adds a `<track>` pointing at `/subtitles`.
 
 ---
 
-## Commands you’ll use
+## 6. Media in `/resources`
+
+| Put this | Result |
+| --- | --- |
+| `.mp4` (H.264 + AAC) | Best for browser playback |
+| matching `.srt` | Converted to `.vtt` on backend boot |
+| `.mkv` / HEVC | Backend can stream bytes; browser often **cannot** play them |
+
+**Container** = the file box (`.mp4`, `.mkv`).  
+**Codec** = how frames/audio are compressed (H.264, AAC, …).  
+Browsers care about both.
+
+---
+
+## 7. How to run
+
+From the repo root:
 
 ```powershell
-# both servers
 npm run dev
+```
 
-# or separately
+Or two terminals:
+
+```powershell
 npm start --prefix backend
 npm run dev --prefix frontend
 ```
 
-- Frontend: http://localhost:5173
-- Video API: http://localhost:5000/video
-- Meta API: http://localhost:5000/meta
-- Subtitles: http://localhost:5000/subtitles
+Then open http://localhost:5173.
 
-Drop matching `.srt` files next to your video in `/resources`. Restart the backend so the boot hook can rebuild `.vtt`.
-
----
-
-## Glossary (one-liners)
-
-| Term | One-liner |
+| URL | Purpose |
 | --- | --- |
-| Node.js | JS runtime outside the browser |
-| Express | Helper library for HTTP routes |
-| Route / endpoint | A URL your server handles (`/video`) |
-| CORS | Browser rule + server headers so FE can call BE on another origin |
-| Stream | Read/send data in pieces, not all at once |
-| Range / 206 | “Send only these bytes” |
-| Hook | Work that runs automatically at a lifecycle moment (here: server boot) |
-| SRT | Common subtitle text format (not native to HTML5 `<track>`) |
-| WebVTT / VTT | Browser-native subtitle format for `<track>` |
-| Vue | UI framework driven by state |
-| `ref` | Reactive variable in Vue |
-| Vite | Dev server / build tool for the frontend |
-| Tailwind | Utility-class CSS |
-| MP4 / H.264 / AAC | Browser-friendly video package |
+| http://localhost:5173 | UI |
+| http://localhost:5000/video | Stream |
+| http://localhost:5000/meta | Discovery JSON |
+| http://localhost:5000/subtitles | Captions |
 
 ---
 
-## What you might add later (not built yet)
+## 8. Glossary
 
-- A convert hook: watch `/resources` for `.mkv` → write `.mp4` (same idea as SRT→VTT, heavier tool)
-- File watcher so new `.srt` files convert without restarting
-- Multiple videos + an API like `GET /videos` that returns a list
-- Auth, titles, thumbnails from a database
+| Term | Meaning |
+| --- | --- |
+| Route / endpoint | A URL the server handles (`/video`) |
+| Middleware | Code that runs for requests before routes (CORS lives here) |
+| CORS | Browser rule + response headers allowing FE origin to use BE origin |
+| Range / 206 | “Send only these bytes” / partial content |
+| Hook | Automatic work at a lifecycle moment (here: server boot) |
+| SRT / VTT | Subtitle formats; VTT is what `<track>` wants |
+| Stream | Send data in pieces instead of loading everything into memory |
 
-None of that changes the core lesson: **FE asks, BE streams bytes, browser plays** (and optional captions ride along as another HTTP resource).
+---
+
+## 9. Next learning steps
+
+- Watch `/resources` so new `.srt` files convert without restart
+- Same hook idea, heavier: auto-convert `.mkv` → `.mp4` with ffmpeg
+- Multiple videos via `GET /videos`
+
+Deeper reference: [ARCHITECTURE.md](./ARCHITECTURE.md).

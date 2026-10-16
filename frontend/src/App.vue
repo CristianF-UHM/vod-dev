@@ -1,3 +1,7 @@
+<script setup>
+const hostLabel = typeof window !== 'undefined' ? window.location.host : ''
+</script>
+
 <template>
   <div class="min-h-screen bg-zinc-950 text-zinc-100">
     <div
@@ -17,7 +21,9 @@
             <p class="text-xs text-zinc-400">Local video on demand</p>
           </div>
         </RouterLink>
-        <p class="hidden text-xs text-zinc-500 sm:block">Streaming from localhost:5000</p>
+        <p class="hidden text-xs text-zinc-500 sm:block">
+          Streaming via {{ hostLabel || 'LAN' }}
+        </p>
       </div>
     </header>
 

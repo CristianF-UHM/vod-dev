@@ -253,7 +253,7 @@ app.get('/meta', (_req, res) => {
       subtitles: false,
       subtitleUrl: null,
       id: null,
-      libraryUrl: 'http://localhost:5000/library',
+      libraryUrl: '/library',
     });
   }
 
@@ -261,11 +261,9 @@ app.get('/meta', (_req, res) => {
     id: item.id,
     video: path.basename(item.videoPath),
     subtitles: Boolean(item.subtitlePath && fs.existsSync(item.subtitlePath)),
-    subtitleUrl: item.subtitlePath
-      ? `http://localhost:5000/subtitles/${item.id}`
-      : null,
-    videoUrl: `http://localhost:5000/video/${item.id}`,
-    libraryUrl: 'http://localhost:5000/library',
+    subtitleUrl: item.subtitlePath ? `/subtitles/${item.id}` : null,
+    videoUrl: `/video/${item.id}`,
+    libraryUrl: '/library',
   });
 });
 

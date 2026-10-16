@@ -17,10 +17,12 @@ This is a **local video-on-demand (VOD) prototype**.
 | `/resources` | Your local media files (not committed to git) | — |
 
 ```
-You (browser)  →  Vue UI :5173  →  Express API :5000  →  /resources/Movies|TV (+ posters, .srt → .vtt)
+You (browser)  →  Vue UI :5173  →  (Vite proxy)  →  Express API :5000  →  /resources
 ```
 
 Core idea: the player asks for the video over HTTP. The backend answers with **byte ranges** (pieces), not the whole multi-GB file at once. That is still “an API call” — just with video bytes instead of JSON.
+
+**Same machine vs another device:** On this PC, `http://localhost:5173` is fine. On a phone or TV, open `http://<this-pc-lan-ip>:5173` instead — `localhost` on the phone would mean the phone, not your server. See [§7.1](#71-lan--phone--tv).
 
 ---
 
@@ -83,7 +85,7 @@ Browsers need **WebVTT** for `<track>`; they do not use `.srt` natively. Restart
 
 **Where in code:** near the top of `server.js`, `app.use(cors(...))` — **before** the route handlers.
 
-**Why here:** the browser treats `localhost:5173` and `localhost:5000` as different origins. Without CORS headers on responses, the browser can block the frontend from using the backend — even if Express is fine.
+**Why it still exists:** useful if something talks to `:5000` from another origin. For the Vue UI in dev, Vite **proxies** API paths so the browser sees one origin (`:5173`) and does not need cross-origin calls for `/library` / `/video` / etc.
 
 ### 4.3 Routes (the API)
 
@@ -109,10 +111,19 @@ Browsers need **WebVTT** for `<track>`; they do not use `.srt` natively. Restart
 | --- | --- |
 | **Vue 3** | UI + reactive state |
 | **Vue Router** | Library → show → watch navigation |
-| **Vite** | Dev server + hot reload |
+| **Vite** | Dev server + hot reload; LAN listen + API proxy |
 | **Tailwind** | Utility CSS for the dark layout |
 
-The frontend never opens `/resources` itself. It only calls backend URLs.
+The frontend never opens `/resources` itself. It only requests paths like `/library` and `/video/:id` (relative). Vite forwards those to Express.
+
+### Old vs updated frontend server
+
+| | **Before** | **Now** |
+| --- | --- | --- |
+| Vite listen | Localhost only (`127.0.0.1` / `::1`) | All interfaces (`host: true`) so phones can connect |
+| API URLs in the UI | Hardcoded `http://localhost:5000/...` | Relative `/library`, `/video/:id`, … |
+| Phone/TV | Broken (UI unreachable and/or video pointed at the phone) | Open `http://<pc-ip>:5173`; proxy hits your PC’s backend |
+| Poster URLs from API | Absolute `http://localhost:5000/poster/...` | Relative `/poster/...?v=…` |
 
 ---
 
@@ -148,14 +159,38 @@ npm start --prefix backend
 npm run dev --prefix frontend
 ```
 
-Then open http://localhost:5173.
+Then open http://localhost:5173 on this PC.
 
 | URL | Purpose |
 | --- | --- |
-| http://localhost:5173 | UI |
-| http://localhost:5000/library | Catalog JSON |
-| http://localhost:5000/video/:id | Stream |
-| http://localhost:5000/poster/:id | Poster |
+| http://localhost:5173 | UI (this PC) |
+| `http://<pc-ip>:5173` | UI (phone/TV on LAN) |
+| http://localhost:5000/library | Catalog JSON (direct) |
+| http://localhost:5000/video/:id | Stream (direct) |
+
+### 7.1 LAN / phone / TV
+
+Your PC hosts the app. Other devices on the **same LAN** (Ethernet and/or Wi‑Fi through the same router) are just browsers visiting it.
+
+```text
+Phone/TV  --LAN-->  Router  --LAN-->  PC (Vite :5173 → proxy → Express :5000 → files)
+```
+
+1. PC: run `npm run dev` (both servers up).
+2. PC: `ipconfig` → note the **IPv4 Address** on Ethernet or Wi‑Fi (e.g. `192.168.0.14`).
+3. Phone/TV: open `http://192.168.0.14:5173`.
+4. Smoke-test API only: `http://192.168.0.14:5000/library` should return JSON.
+
+**Common gotchas**
+
+| Symptom | Likely cause |
+| --- | --- |
+| Page won’t load on phone | Firewall blocking **5173**, or Vite not restarted after `host: true` |
+| `/library` works but UI does not | Hitting `:5000` only; UI is on **5173** |
+| Posters/video broken on phone with old builds | Hardcoded `localhost:5000` (fixed via relative URLs + proxy) |
+| Devices can’t see each other | Guest Wi‑Fi / client isolation / different subnet |
+
+`localhost` always means “this device.” On the phone it is never your PC.
 
 ---
 
@@ -165,7 +200,10 @@ Then open http://localhost:5173.
 | --- | --- |
 | Route / endpoint | A URL the server handles (`/video/:id`) |
 | Middleware | Code that runs for requests before routes (CORS lives here) |
-| CORS | Browser rule + response headers allowing FE origin to use BE origin |
+| CORS | Browser rule + response headers allowing one origin to use another |
+| Proxy (Vite) | Dev server forwards `/library` etc. to Express so the browser stays same-origin |
+| LAN IP | Your PC’s address on the local network (e.g. `192.168.0.14`) |
+| `localhost` | Always “this device,” not another machine on the LAN |
 | Range / 206 | “Send only these bytes” / partial content |
 | Hook | Automatic work at a lifecycle moment (here: server boot) |
 | SRT / VTT | Subtitle formats; VTT is what `<track>` wants |
@@ -179,5 +217,6 @@ Then open http://localhost:5173.
 - Watch `/resources` so new files appear without restart
 - Enrich titles/posters from TMDB using the `metadata` stub
 - Same hook idea, heavier: auto-convert `.mkv` → `.mp4` with ffmpeg
+- 10-foot / remote-friendly UI if you use a TV browser often
 
 Deeper reference: [ARCHITECTURE.md](./ARCHITECTURE.md).

@@ -28,49 +28,49 @@ Implementation-level reference for this local VOD prototype. Start with the elem
 | Concern | Choice in this repo |
 | --- | --- |
 | UI | Vue 3 (`<script setup>`) + Vue Router + Tailwind CSS v4 |
-| FE tooling | Vite 8 on port `5173` |
+| FE tooling | Vite 8 on port `5173` (`host: true` + API proxy) |
 | API | Express 5 on port `5000` |
 | Library | Plex-style `Movies/` + `TV/` folders → in-memory catalog |
 | Ingest | Boot organizer: `inbox/` + loose `resources/` root → library folders |
 | Transport | Progressive download over HTTP with **RFC 7233** byte ranges |
 | Captions | Boot-time SRT → WebVTT (recursive); served as `text/vtt` |
-| Posters | Boot-time `ffmpeg` frame at ~10% duration (cached), else SVG title card |
+| Posters | Boot-time `ffmpeg` frame (cached), else SVG title card |
 | Process glue | Root `concurrently` (optional) |
 
 Invariant: **byte-accurate Range responses + a browser-decodable file** (+ optional WebVTT cues). Everything else is scaffolding.
 
-There is no shared memory between FE and BE — only HTTP. Origins differ (`:5173` vs `:5000`), so CORS middleware on the backend is required.
+There is no shared memory between FE and BE — only HTTP. In dev, the Vue app uses **relative** API paths and Vite **proxies** them to Express, so the browser stays same-origin on `:5173` (phone/TV friendly). CORS on the backend remains for direct `:5000` clients.
 
 ---
 
 ## 2. System topology
 
 ```
-┌─────────────────────────────────────────────────────────────────────────┐
-│  Developer machine                                                      │
-│                                                                         │
-│  ┌──────────────────────┐         HTTP          ┌────────────────────┐  │
-│  │  Vite + Vue 3        │  :5173 ─────────────► │  Express (Node)    │  │
-│  │  Vue Router          │  GET /library         │  server.js :5000   │  │
-│  │  Tailwind            │  GET /video/:id       │                    │  │
-│  │  <video> + <track>   │  GET /subtitles/:id   │  middleware: cors  │  │
-│  └──────────────────────┘  GET /poster/:id      │  boot: scan+poster │  │
-│           ▲                 ◄── 206 / text/vtt  │  + SRT → VTT       │  │
-│           │                                     └─────────┬──────────┘  │
-│           │                                               ▼             │
-│           │                                     ┌────────────────────┐  │
-│           │                                     │  /resources        │  │
-│           │                                     │  Movies/ TV/       │  │
-│           │                                     │  .cache/posters/   │  │
-│           │                                     └────────────────────┘  │
-└─────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────── LAN / same machine ─────────────────────────┐
+│  Phone / TV / PC browser                                                    │
+│       │  http://<pc-ip-or-localhost>:5173/...                               │
+│       ▼                                                                     │
+│  ┌──────────────────────┐   Vite proxy    ┌────────────────────┐            │
+│  │  Vite + Vue 3        │  /library ───►  │  Express (Node)    │            │
+│  │  host: true          │  /video/:id     │  server.js :5000   │            │
+│  │  Vue Router          │  /poster/:id    │  cors (direct hits)│            │
+│  │  <video> + <track>   │  /subtitles/:id │  boot: organize…   │            │
+│  └──────────────────────┘                 └─────────┬──────────┘            │
+│                                                     ▼                       │
+│                                           ┌────────────────────┐            │
+│                                           │  /resources        │            │
+│                                           │  Movies/ TV/ inbox │            │
+│                                           └────────────────────┘            │
+└─────────────────────────────────────────────────────────────────────────────┘
 ```
 
 | Process | Entry | Port | Owns |
 | --- | --- | --- | --- |
 | Backend | `npm start --prefix backend` → `server.js` | `5000` | Boot hooks, CORS, library, routes, disk I/O |
-| Frontend | `npm run dev --prefix frontend` → Vite | `5173` | Library UI, router, media element |
+| Frontend | `npm run dev --prefix frontend` → Vite | `5173` | UI, LAN listen, proxy to `:5000` |
 | Orchestrator | root `npm run dev` (`concurrently`) | — | Spawns both; no business logic |
+
+**LAN note:** `localhost` on a phone means the phone. Clients must use the PC’s LAN IP (Ethernet or Wi‑Fi) for `:5173`. See [HOW_IT_WORKS.md §7.1](./HOW_IT_WORKS.md#71-lan--phone--tv).
 
 ---
 
@@ -223,12 +223,13 @@ app.use(
 
 | Concern | Detail |
 | --- | --- |
-| Problem | Page origin `http://localhost:5173` ≠ media origin `http://localhost:5000` |
-| What `cors` adds | `Access-Control-Allow-Origin` (and related) so the browser permits the FE to use BE responses |
-| `exposedHeaders` | Lets JS/`fetch` read those headers; native `<video>` consumes Range headers internally either way — still useful for tooling / future MSE players |
-| Production note | Prefer an explicit origin allowlist instead of `origin: true` |
+| Problem (legacy / direct) | Page on `:5173` calling absolute `:5000` URLs = cross-origin |
+| Dev today | Relative paths + Vite proxy → browser only talks to `:5173`; proxy hits Express |
+| What `cors` adds | Still needed for direct `:5000` access (curl, phone hitting `/library` on 5000, etc.) |
+| `exposedHeaders` | Lets JS/`fetch` read Range-related headers; native `<video>` uses them internally either way |
+| Production note | Prefer one origin (Express static + API) or an explicit CORS allowlist |
 
-Frontend counterpart: `<video crossorigin="anonymous">` so the media element fetches tracks in CORS mode. Both sides are required for reliable cross-origin captions.
+`<video crossorigin="anonymous">` remains set for captions; with same-origin proxy it is harmless and keeps the direct-`:5000` path workable.
 
 ### 5.4 Catalog routes
 
@@ -378,14 +379,26 @@ Lazy `<video>` mount avoids starting a multi-GB download until Play.
 
 If `moov` is at EOF, early playback/seek can thrash. Prefer `ffmpeg -movflags +faststart`.
 
-### 6.5 Vite + Tailwind
+### 6.5 Vite + Tailwind (LAN + proxy)
 
 ```js
-plugins: [vue(), tailwindcss()],
-server: { port: 5173 },
+server: {
+  host: true, // 0.0.0.0 — reachable as http://<lan-ip>:5173
+  port: 5173,
+  proxy: {
+    '/library': 'http://127.0.0.1:5000',
+    '/video': 'http://127.0.0.1:5000',
+    '/subtitles': 'http://127.0.0.1:5000',
+    '/poster': 'http://127.0.0.1:5000',
+    '/meta': 'http://127.0.0.1:5000',
+  },
+},
 ```
 
-No `server.proxy` today — FE hardcodes `:5000` URLs (`api.js`), which is why CORS exists on the backend. A Vite proxy would same-origin those paths and shrink CORS surface.
+| Era | Frontend server behavior |
+| --- | --- |
+| **Old** | Listen localhost only; `api.js` hardcoded `http://localhost:5000/...`; phones broke |
+| **Current** | `host: true` + proxy; `api.js` and catalog `posterUrl`s are relative |
 
 Tailwind: utility classes in the SFC; Transition animation stays in plain CSS because Vue’s class names are convention-based.
 
@@ -472,13 +485,14 @@ DevTools: Network (`video` / `subtitles` / `poster`), Media panel (buffered rang
 ## 11. Extension roadmap
 
 1. ~~Inventory API~~ — done (`GET /library`, `/video/:id`, …)  
-2. TMDB (or similar) metadata enrichment using the `metadata` stub  
-3. `fs.watch` on `/resources` — rescan + reconvert without restart  
-4. Transcode worker — MKV→MP4 via ffmpeg (same hook shape as SRT→VTT)  
-5. Vite/nginx proxy — same-origin media URLs; tighten CORS  
-6. `ETag` / `If-Range`  
-7. HLS/DASH + `hls.js` where needed  
-8. MSE custom player  
+2. ~~Dev same-origin proxy + LAN `host: true`~~ — done (Vite); production: serve static from Express/nginx  
+3. TMDB (or similar) metadata enrichment using the `metadata` stub  
+4. `fs.watch` on `/resources` — rescan + reconvert without restart  
+5. Transcode worker — MKV→MP4 via ffmpeg (same hook shape as SRT→VTT)  
+6. Tighten CORS / single-origin production deploy  
+7. `ETag` / `If-Range`  
+8. HLS/DASH + `hls.js` where needed  
+9. MSE custom player / 10-foot TV remote UI  
 
 ---
 

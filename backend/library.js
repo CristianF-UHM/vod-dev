@@ -345,7 +345,8 @@ function posterUrlFor(item) {
   if (item.posterPath && fs.existsSync(item.posterPath)) {
     version = String(Math.floor(fs.statSync(item.posterPath).mtimeMs));
   }
-  return `http://localhost:5000/poster/${item.id}?v=${version}`;
+  // Relative so phone/TV clients use whatever host served the page (Vite proxy or Express).
+  return `/poster/${item.id}?v=${version}`;
 }
 
 function publicMovie(movie) {

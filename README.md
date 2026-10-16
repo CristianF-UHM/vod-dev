@@ -60,16 +60,36 @@ npm start --prefix backend
 npm run dev --prefix frontend
 ```
 
+### On this PC
+
 Open [http://localhost:5173](http://localhost:5173).
+
+### On another device (phone / TV / laptop on the same LAN)
+
+Your PC is the server. Other devices are clients. They do **not** use `localhost` (that always means “this device”).
+
+1. Find this PC’s LAN IP (`ipconfig` → Ethernet/Wi‑Fi **IPv4 Address**, e.g. `192.168.0.14`).
+2. On the phone/TV browser open: `http://192.168.0.14:5173` (use your IP).
+3. If the page does not load, allow Node through Windows Firewall for port **5173** (and **5000** if you hit the API directly).
+
+Vite listens on all interfaces (`host: true`) and **proxies** `/library`, `/video`, `/poster`, `/subtitles`, `/meta` to Express on port 5000. The UI uses relative URLs, so video/posters go to your PC, not to `localhost` on the phone.
+
+```text
+[ Phone / TV browser ]
+        │  http://<pc-ip>:5173/...
+        ▼
+[ Your PC — Vite :5173 ]  ──proxy──►  [ Express :5000 ]  →  /resources
+```
+
+Same idea whether the PC is on Wi‑Fi or Ethernet: both devices must be on the **same LAN** (not a guest/isolated network).
 
 | URL | Purpose |
 | --- | --- |
-| http://localhost:5000/library | Catalog JSON |
-| http://localhost:5000/library/series/:id | Series + episodes |
+| http://localhost:5173 | UI on this PC |
+| `http://<pc-ip>:5173` | UI from phone/TV (proxied API) |
+| http://localhost:5000/library | Catalog JSON (direct) |
 | http://localhost:5000/video/:id | Byte-range stream |
-| http://localhost:5000/subtitles/:id | WebVTT captions |
 | http://localhost:5000/poster/:id | Poster image |
-| http://localhost:5000/meta | Compat shim (first item) |
 
 Enable captions with the player’s **CC** control after play.
 

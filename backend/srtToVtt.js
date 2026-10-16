@@ -99,23 +99,33 @@ function convertSrtFile(srtPath) {
 }
 
 /**
- * Convert every .srt under dir.
+ * Collect every .srt under dir (recursive), skipping hidden / cache dirs.
+ */
+function listSrtFilesRecursive(dir, out = []) {
+  if (!fs.existsSync(dir)) return out;
+
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name.startsWith('.')) continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      listSrtFilesRecursive(full, out);
+    } else if (entry.isFile() && path.extname(entry.name).toLowerCase() === '.srt') {
+      out.push(full);
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Convert every .srt under dir (recursive).
  * @returns {{ converted: string[], skipped: string[] }}
  */
 function convertAllSrtInDir(dir) {
   const converted = [];
   const skipped = [];
 
-  if (!fs.existsSync(dir)) {
-    return { converted, skipped };
-  }
-
-  const srts = fs
-    .readdirSync(dir)
-    .filter((name) => path.extname(name).toLowerCase() === '.srt')
-    .map((name) => path.join(dir, name));
-
-  for (const srtPath of srts) {
+  for (const srtPath of listSrtFilesRecursive(dir)) {
     const result = convertSrtFile(srtPath);
     if (result.skipped) skipped.push(result.vttPath);
     else converted.push(result.vttPath);
@@ -130,9 +140,8 @@ function convertAllSrtInDir(dir) {
 
 /**
  * Pick the best .vtt for videoPath.
- * - 0 files → null
- * - 1 file  → that file
- * - many    → highest title-overlap score (must be >= 0.5)
+ * Always requires title-overlap >= 0.5 so a lone .vtt in a shared folder
+ * is not attached to unrelated videos.
  */
 function resolveSubtitleForVideo(dir, videoPath) {
   if (!videoPath || !fs.existsSync(dir)) return null;
@@ -143,7 +152,6 @@ function resolveSubtitleForVideo(dir, videoPath) {
     .map((name) => path.join(dir, name));
 
   if (vtts.length === 0) return null;
-  if (vtts.length === 1) return vtts[0];
 
   const videoStem = normalizeStem(videoPath);
   let best = null;
@@ -169,4 +177,5 @@ module.exports = {
   convertAllSrtInDir,
   resolveSubtitleForVideo,
   normalizeStem,
+  overlapScore,
 };

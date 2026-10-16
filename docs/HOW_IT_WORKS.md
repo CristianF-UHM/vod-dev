@@ -2,7 +2,7 @@
 
 Elementary guide. Assumes you know frontend/backend and basic API calls.
 
-For implementation detail (Range parsing, codecs, CORS headers, etc.), see [ARCHITECTURE.md](./ARCHITECTURE.md).
+For implementation detail (Range parsing, codecs, CORS headers, library scan, etc.), see [ARCHITECTURE.md](./ARCHITECTURE.md).
 
 ---
 
@@ -12,26 +12,27 @@ This is a **local video-on-demand (VOD) prototype**.
 
 | Piece | Role | Port |
 | --- | --- | --- |
-| Frontend (Vue + Vite) | UI and HTML5 player | `5173` |
-| Backend (Node + Express) | Streams video + captions from disk | `5000` |
+| Frontend (Vue + Vite + Router) | Library UI and HTML5 player | `5173` |
+| Backend (Node + Express) | Scans media, streams video + captions | `5000` |
 | `/resources` | Your local media files (not committed to git) | — |
 
 ```
-You (browser)  →  Vue UI :5173  →  Express API :5000  →  /resources/*.mp4 (+ .srt → .vtt)
+You (browser)  →  Vue UI :5173  →  Express API :5000  →  /resources/Movies|TV (+ posters, .srt → .vtt)
 ```
 
 Core idea: the player asks for the video over HTTP. The backend answers with **byte ranges** (pieces), not the whole multi-GB file at once. That is still “an API call” — just with video bytes instead of JSON.
 
 ---
 
-## 2. What happens when you hit Play
+## 2. What happens when you browse and hit Play
 
 1. Open `http://localhost:5173`.
-2. Page loads → frontend calls `GET /meta` to learn if captions exist.
-3. Click the card → Vue swaps the thumbnail for a `<video>` tag.
-4. Browser requests `GET /video` (often with a `Range` header).
-5. Backend streams only the requested bytes (`206 Partial Content`).
-6. If captions exist, `<track>` loads `GET /subtitles` (WebVTT). Turn them on with the player’s **CC** control.
+2. Page loads → frontend calls `GET /library` and shows movie/show posters.
+3. Click a series → `GET /library/series/:id` lists seasons and episodes.
+4. Click Play (movie or episode) → `/watch/:id` shows a poster, then swaps in `<video>`.
+5. Browser requests `GET /video/:id` (often with a `Range` header).
+6. Backend streams only the requested bytes (`206 Partial Content`).
+7. If captions exist, `<track>` loads `GET /subtitles/:id` (WebVTT). Turn them on with **CC**.
 
 Scrubbing the timeline = more Range requests for different byte windows.
 
@@ -41,11 +42,13 @@ Scrubbing the timeline = more Range requests for different byte windows.
 
 ```
 vod-dev-main/
-├── frontend/          # Vue UI (Vite runs this)
+├── frontend/          # Vue UI + Vue Router (Vite runs this)
 ├── backend/           # Express API (Node runs this)
 │   ├── server.js      # routes + middleware
+│   ├── library.js     # folder scan → catalog
+│   ├── posters.js     # ffmpeg frame / title card
 │   └── srtToVtt.js    # boot-time SRT → VTT conversion
-├── resources/         # put .mp4 and optional .srt here
+├── resources/         # Movies/ TV/ layout (see README)
 └── docs/              # this guide + architecture
 ```
 
@@ -53,7 +56,7 @@ vod-dev-main/
 | --- | --- |
 | `frontend/` | Looks and clicks. Does **not** read video files from disk. |
 | `backend/` | Opens files, speaks HTTP, streams bytes. |
-| `resources/` | Source of truth for media. |
+| `resources/` | Source of truth for media (folders define movies vs series). |
 
 Two processes, two ports, talk only over HTTP.
 
@@ -62,18 +65,19 @@ Two processes, two ports, talk only over HTTP.
 ## 4. Backend (port 5000)
 
 **Where:** `backend/server.js`  
-**What:** Express app that serves three endpoints and one boot prep step.
+**What:** Express app that scans a library, serves catalog + stream endpoints, and runs boot hooks.
 
 ### 4.1 Boot (before listening)
 
 When Node starts `server.js`:
 
-1. Convert any `.srt` files in `/resources` into sibling `.vtt` files.
-2. Pick a video (prefer `.mp4`).
-3. Match a subtitle file to that video by similar title.
-4. Then start listening on port 5000.
+1. Organize loose videos from `resources/inbox/` and the `resources/` root into `Movies/` or `TV/` (and move matching subtitles beside them).
+2. Convert any `.srt` files under `/resources` (recursive) into sibling `.vtt` files.
+3. Scan the library into an in-memory catalog.
+4. Generate posters once (~10% into each video via `ffmpeg`, or SVG title cards) into `.cache/posters/`.
+5. Then start listening on port 5000.
 
-That conversion step is a simple **hook**: automatic work at startup. Browsers need **WebVTT** for `<track>`; they do not use `.srt` natively. Restart the backend after adding a new `.srt`.
+Browsers need **WebVTT** for `<track>`; they do not use `.srt` natively. Restart the backend after dropping new media into `inbox/` (or the resources root).
 
 ### 4.2 Middleware: CORS (sits in front of every route)
 
@@ -81,44 +85,47 @@ That conversion step is a simple **hook**: automatic work at startup. Browsers n
 
 **Why here:** the browser treats `localhost:5173` and `localhost:5000` as different origins. Without CORS headers on responses, the browser can block the frontend from using the backend — even if Express is fine.
 
-Think of middleware as a checkpoint every request passes through first.
-
 ### 4.3 Routes (the API)
 
 | Endpoint | Returns |
 | --- | --- |
-| `GET /meta` | Small JSON: which video, whether subtitles exist |
-| `GET /video` | Video bytes (full file or a Range slice) |
-| `GET /subtitles` | WebVTT caption text |
+| `GET /library` | Movies + series summaries |
+| `GET /library/series/:id` | Seasons and episodes |
+| `GET /library/items/:id` | Movie or episode for the watch page |
+| `GET /video/:id` | Video bytes (full file or a Range slice) |
+| `GET /subtitles/:id` | WebVTT caption text |
+| `GET /poster/:id` | Poster image |
 
-`/video` streaming in one line: read a byte window from disk with `fs.createReadStream`, pipe it to the response. Status **206** means “here is part of the file.”
+`/video/:id` streaming in one line: read a byte window from disk with `fs.createReadStream`, pipe it to the response. Status **206** means “here is part of the file.”
 
 ---
 
 ## 5. Frontend (port 5173)
 
-**Where:** `frontend/src/App.vue`  
+**Where:** `frontend/src/views/*` + `App.vue` shell  
 **Tools:**
 
 | Tool | Job |
 | --- | --- |
-| **Vue 3** | UI + reactive state (`playing` false → thumbnail; true → `<video>`) |
-| **Vite** | Dev server that serves the Vue app and hot-reloads on save |
-| **Tailwind** | Utility CSS classes for the dark layout |
+| **Vue 3** | UI + reactive state |
+| **Vue Router** | Library → show → watch navigation |
+| **Vite** | Dev server + hot reload |
+| **Tailwind** | Utility CSS for the dark layout |
 
 The frontend never opens `/resources` itself. It only calls backend URLs.
-
-Optional captions: if `/meta` says subtitles exist, Vue adds a `<track>` pointing at `/subtitles`.
 
 ---
 
 ## 6. Media in `/resources`
+
+Prefer Plex-style folders (see README). Flat files at the root still count as movies.
 
 | Put this | Result |
 | --- | --- |
 | `.mp4` (H.264 + AAC) | Best for browser playback |
 | matching `.srt` | Converted to `.vtt` on backend boot |
 | `.mkv` / HEVC | Backend can stream bytes; browser often **cannot** play them |
+| `ffmpeg` on PATH | Frame posters at ~10% duration |
 
 **Container** = the file box (`.mp4`, `.mkv`).  
 **Codec** = how frames/audio are compressed (H.264, AAC, …).  
@@ -146,9 +153,9 @@ Then open http://localhost:5173.
 | URL | Purpose |
 | --- | --- |
 | http://localhost:5173 | UI |
-| http://localhost:5000/video | Stream |
-| http://localhost:5000/meta | Discovery JSON |
-| http://localhost:5000/subtitles | Captions |
+| http://localhost:5000/library | Catalog JSON |
+| http://localhost:5000/video/:id | Stream |
+| http://localhost:5000/poster/:id | Poster |
 
 ---
 
@@ -156,20 +163,21 @@ Then open http://localhost:5173.
 
 | Term | Meaning |
 | --- | --- |
-| Route / endpoint | A URL the server handles (`/video`) |
+| Route / endpoint | A URL the server handles (`/video/:id`) |
 | Middleware | Code that runs for requests before routes (CORS lives here) |
 | CORS | Browser rule + response headers allowing FE origin to use BE origin |
 | Range / 206 | “Send only these bytes” / partial content |
 | Hook | Automatic work at a lifecycle moment (here: server boot) |
 | SRT / VTT | Subtitle formats; VTT is what `<track>` wants |
+| Catalog | In-memory list of movies/series built from folders |
 | Stream | Send data in pieces instead of loading everything into memory |
 
 ---
 
 ## 9. Next learning steps
 
-- Watch `/resources` so new `.srt` files convert without restart
+- Watch `/resources` so new files appear without restart
+- Enrich titles/posters from TMDB using the `metadata` stub
 - Same hook idea, heavier: auto-convert `.mkv` → `.mp4` with ffmpeg
-- Multiple videos via `GET /videos`
 
 Deeper reference: [ARCHITECTURE.md](./ARCHITECTURE.md).

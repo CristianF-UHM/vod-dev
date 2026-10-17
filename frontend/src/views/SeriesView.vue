@@ -1,0 +1,126 @@
+<script setup>
+import { computed, onMounted, ref, watch } from 'vue'
+import { fetchSeries } from '../api'
+
+const props = defineProps({
+  id: { type: String, required: true },
+})
+
+const loading = ref(true)
+const error = ref(null)
+const show = ref(null)
+const activeSeason = ref(null)
+
+const seasons = computed(() => show.value?.seasons || [])
+const episodes = computed(() => {
+  const season = seasons.value.find((s) => s.number === activeSeason.value)
+  return season?.episodes || []
+})
+
+async function load() {
+  loading.value = true
+  error.value = null
+  try {
+    show.value = await fetchSeries(props.id)
+    activeSeason.value = show.value.seasons?.[0]?.number ?? null
+  } catch (e) {
+    error.value = e.message || 'Series not found'
+    show.value = null
+  } finally {
+    loading.value = false
+  }
+}
+
+onMounted(load)
+watch(() => props.id, load)
+
+function episodeLabel(ep) {
+  const s = String(ep.season).padStart(2, '0')
+  const e = String(ep.episode).padStart(2, '0')
+  return `S${s}E${e}`
+}
+</script>
+
+<template>
+  <div>
+    <RouterLink
+      to="/"
+      class="mb-8 inline-flex text-xs font-medium uppercase tracking-[0.18em] text-zinc-500 transition hover:text-rose-400"
+    >
+      ← Library
+    </RouterLink>
+
+    <p v-if="loading" class="text-sm text-zinc-500">Loading…</p>
+    <p v-else-if="error" class="text-sm text-rose-400">{{ error }}</p>
+
+    <template v-else-if="show">
+      <div class="mb-10 flex flex-col gap-8 sm:flex-row sm:items-start">
+        <img
+          :src="show.posterUrl"
+          :alt="show.title"
+          class="w-full shrink-0 rounded-xl border border-white/10 object-cover shadow-2xl shadow-black/40"
+          :class="
+            show.posterSource === 'frame'
+              ? 'max-w-sm aspect-video'
+              : 'max-w-[180px] aspect-[2/3]'
+          "
+        />
+        <div class="min-w-0 flex-1">
+          <p class="mb-3 text-xs font-medium uppercase tracking-[0.22em] text-rose-400">
+            Series
+          </p>
+          <h1 class="text-4xl font-semibold tracking-tight text-white sm:text-5xl">
+            {{ show.title }}
+          </h1>
+          <p class="mt-3 text-sm text-zinc-400">
+            {{ show.seasonCount }} season{{ show.seasonCount === 1 ? '' : 's' }}
+            · {{ show.episodeCount }} episode{{ show.episodeCount === 1 ? '' : 's' }}
+          </p>
+        </div>
+      </div>
+
+      <div v-if="seasons.length > 1" class="mb-6 flex flex-wrap gap-2">
+        <button
+          v-for="season in seasons"
+          :key="season.number"
+          type="button"
+          class="rounded-lg border px-3 py-1.5 text-xs font-medium transition"
+          :class="
+            activeSeason === season.number
+              ? 'border-rose-500/50 bg-rose-500/15 text-rose-200'
+              : 'border-white/10 bg-zinc-900 text-zinc-400 hover:border-white/20 hover:text-zinc-200'
+          "
+          @click="activeSeason = season.number"
+        >
+          Season {{ season.number }}
+        </button>
+      </div>
+      <h2 v-else-if="activeSeason != null" class="mb-5 text-lg font-medium text-white">
+        Season {{ activeSeason }}
+      </h2>
+
+      <ul class="divide-y divide-white/5 overflow-hidden rounded-xl border border-white/10 bg-zinc-900/60">
+        <li v-for="ep in episodes" :key="ep.id">
+          <RouterLink
+            :to="{ name: 'watch', params: { id: ep.id } }"
+            class="flex items-center gap-4 px-4 py-3 transition hover:bg-white/5"
+          >
+            <img
+              :src="ep.posterUrl"
+              :alt="ep.title"
+              class="h-14 w-24 shrink-0 rounded-md object-cover bg-zinc-800"
+              loading="lazy"
+            />
+            <div class="min-w-0 flex-1">
+              <p class="text-xs font-medium uppercase tracking-wider text-rose-400/80">
+                {{ episodeLabel(ep) }}
+              </p>
+              <p class="truncate text-sm font-medium text-white">{{ ep.title }}</p>
+            </div>
+            <span class="hidden text-xs text-zinc-500 sm:inline">Play →</span>
+          </RouterLink>
+        </li>
+      </ul>
+    </template>
+  </div>
+</template>

@@ -1,12 +1,15 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { fetchSeries } from '../api'
 import MediaBadges from '../components/MediaBadges.vue'
+import { flattenEpisodeIds, startSequential, startShuffle } from '../playlist'
 
 const props = defineProps({
   id: { type: String, required: true },
 })
 
+const router = useRouter()
 const loading = ref(true)
 const error = ref(null)
 const show = ref(null)
@@ -17,6 +20,7 @@ const episodes = computed(() => {
   const season = seasons.value.find((s) => s.number === activeSeason.value)
   return season?.episodes || []
 })
+const allEpisodeIds = computed(() => flattenEpisodeIds(show.value))
 
 async function load() {
   loading.value = true
@@ -46,6 +50,30 @@ function episodeLabel(ep) {
   const s = String(ep.season).padStart(2, '0')
   const e = String(ep.episode).padStart(2, '0')
   return `S${s}E${e}`
+}
+
+function goWatch(episodeId) {
+  router.push({ name: 'watch', params: { id: episodeId } })
+}
+
+/** Play from the first episode of the active season, then continue in order. */
+function playFromSeason() {
+  const first = episodes.value[0]
+  if (!first) return
+  startSequential(props.id, allEpisodeIds.value, first.id)
+  goWatch(first.id)
+}
+
+/** Shuffle every episode in the show; no repeats until the deck is empty. */
+function shuffleAll() {
+  const startId = startShuffle(props.id, allEpisodeIds.value)
+  if (startId) goWatch(startId)
+}
+
+/** Clicking an episode arms sequential autoplay from that point. */
+function playEpisode(ep) {
+  startSequential(props.id, allEpisodeIds.value, ep.id)
+  goWatch(ep.id)
 }
 </script>
 
@@ -96,6 +124,24 @@ function episodeLabel(ep) {
               :audio-langs="show.audioLangs || []"
             />
           </p>
+          <div class="mt-6 flex flex-wrap gap-3">
+            <button
+              type="button"
+              class="rounded-lg border border-rose-500/40 bg-rose-500/15 px-4 py-2 text-sm font-medium text-rose-100 transition hover:bg-rose-500/25 disabled:opacity-40"
+              :disabled="!episodes.length"
+              @click="playFromSeason"
+            >
+              Play
+            </button>
+            <button
+              type="button"
+              class="rounded-lg border border-white/15 bg-zinc-900 px-4 py-2 text-sm font-medium text-zinc-200 transition hover:border-white/30 hover:text-white disabled:opacity-40"
+              :disabled="allEpisodeIds.length < 2"
+              @click="shuffleAll"
+            >
+              Shuffle
+            </button>
+          </div>
         </div>
       </div>
 
@@ -121,9 +167,10 @@ function episodeLabel(ep) {
 
       <ul class="divide-y divide-white/5 overflow-hidden rounded-xl border border-white/10 bg-zinc-900/60">
         <li v-for="ep in episodes" :key="ep.id">
-          <RouterLink
-            :to="{ name: 'watch', params: { id: ep.id } }"
-            class="flex items-center gap-4 px-4 py-3 transition hover:bg-white/5"
+          <button
+            type="button"
+            class="flex w-full items-center gap-4 px-4 py-3 text-left transition hover:bg-white/5"
+            @click="playEpisode(ep)"
           >
             <img
               :src="ep.posterUrl"
@@ -142,7 +189,7 @@ function episodeLabel(ep) {
               :audio-langs="ep.audioLangs || []"
             />
             <span class="hidden text-xs text-zinc-500 sm:inline">Play →</span>
-          </RouterLink>
+          </button>
         </li>
       </ul>
     </template>

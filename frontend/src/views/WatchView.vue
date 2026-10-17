@@ -1,11 +1,33 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
-import { fetchItem, subtitleUrl, videoUrl } from '../api'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import { fetchItem, fetchSeries, subtitleUrl, videoUrl } from '../api'
 import MediaBadges from '../components/MediaBadges.vue'
+import {
+  clearPlaylist,
+  consumeNext,
+  episodeMetaMap,
+  flattenEpisodeIds,
+  getAutoplayPref,
+  jumpTo,
+  markCurrent,
+  neighbors,
+  peekNext,
+  playlistLabel,
+  readPlaylist,
+  moveQueueItem,
+  removeFromQueue,
+  reorderQueue,
+  setAutoplayPref,
+  setShuffle,
+  startSequential,
+} from '../playlist'
 
 const props = defineProps({
   id: { type: String, required: true },
 })
+
+const router = useRouter()
 
 const playing = ref(false)
 const loading = ref(true)
@@ -18,24 +40,92 @@ const audioTracks = ref([])
 const audioLangs = ref([])
 const selectedAudioLang = ref('en')
 const posterSrc = ref(null)
+const itemType = ref(null)
+
+const autoplayNext = ref(getAutoplayPref())
+const playlist = ref(readPlaylist())
+const advancing = ref(false)
+const prevId = ref(null)
+const nextId = ref(null)
+const queueOpen = ref(false)
+const dragFrom = ref(null)
+const dragOver = ref(null)
+/** @type {import('vue').Ref<Map<string, { id: string, title: string, code: string }>>} */
+const episodeMeta = ref(new Map())
 
 const stream = computed(() =>
   videoUrl(props.id, audioTracks.value.length > 1 ? selectedAudioLang.value : null)
 )
 
-async function resolveMeta() {
+const queueHint = computed(() => playlistLabel(playlist.value))
+const shuffleOn = computed(() => playlist.value?.mode === 'shuffle')
+const queueItems = computed(() => {
+  const ids = playlist.value?.queue || []
+  return ids.map((qid, index) => {
+    const meta = episodeMeta.value.get(qid)
+    return {
+      id: qid,
+      index: index + 1,
+      code: meta?.code || 'Ep',
+      title: meta?.title || qid,
+    }
+  })
+})
+const canEditQueue = computed(
+  () => itemType.value === 'episode' && (playlist.value?.queue?.length || 0) > 0
+)
+
+function refreshPlaylist() {
+  playlist.value = readPlaylist()
+  const n = neighbors(props.id)
+  prevId.value = n.prevId
+  nextId.value = peekNext(props.id)
+}
+
+async function loadSeriesMeta(seriesId) {
+  const series = await fetchSeries(seriesId)
+  episodeMeta.value = episodeMetaMap(series)
+  return series
+}
+
+async function ensureSeriesPlaylist(item) {
+  if (item.type !== 'episode' || !item.seriesId) return
+
+  // Series episodes default autoplay on (unless user turned it off)
+  autoplayNext.value = getAutoplayPref()
+
+  let pl = readPlaylist()
+  if (!pl || pl.seriesId !== item.seriesId || !pl.allIds?.includes(item.id)) {
+    const series = await loadSeriesMeta(item.seriesId)
+    const ids = flattenEpisodeIds(series)
+    startSequential(item.seriesId, ids, item.id)
+    pl = readPlaylist()
+  } else {
+    if (episodeMeta.value.size === 0 || ![...episodeMeta.value.keys()].some((k) => pl.allIds.includes(k))) {
+      await loadSeriesMeta(item.seriesId)
+    }
+    markCurrent(item.id)
+  }
+  refreshPlaylist()
+}
+
+async function resolveMeta({ autoStart = false } = {}) {
   loading.value = true
   error.value = null
-  playing.value = false
+  if (!autoStart) playing.value = false
   hasSubtitles.value = false
   subtitleTracks.value = []
   audioTracks.value = []
   audioLangs.value = []
   selectedAudioLang.value = 'en'
   posterSrc.value = null
+  itemType.value = null
+  prevId.value = null
+  nextId.value = null
 
   try {
     const item = await fetchItem(props.id)
+    itemType.value = item.type
     hasSubtitles.value = Boolean(item.hasSubtitles)
     posterSrc.value = item.posterUrl || null
 
@@ -71,9 +161,17 @@ async function resolveMeta() {
       backTo.value = item.seriesId
         ? { name: 'show', params: { id: item.seriesId } }
         : { name: 'library' }
+      await ensureSeriesPlaylist(item)
     } else {
       title.value = item.title
       backTo.value = { name: 'movie', params: { id: item.id } }
+      clearPlaylist()
+      refreshPlaylist()
+    }
+
+    if (autoStart) {
+      await nextTick()
+      playing.value = true
     }
   } catch (e) {
     error.value = e.message || 'Could not load playback info'
@@ -81,11 +179,15 @@ async function resolveMeta() {
     backTo.value = { name: 'library' }
   } finally {
     loading.value = false
+    advancing.value = false
   }
 }
 
-onMounted(resolveMeta)
-watch(() => props.id, resolveMeta)
+onMounted(() => resolveMeta({ autoStart: Boolean(readPlaylist()) }))
+watch(
+  () => props.id,
+  () => resolveMeta({ autoStart: advancing.value || Boolean(readPlaylist()) })
+)
 
 function playVideo() {
   playing.value = true
@@ -94,13 +196,100 @@ function playVideo() {
 function selectAudio(lang) {
   if (selectedAudioLang.value === lang) return
   selectedAudioLang.value = lang
-  // Remount <video> with the other language file (works in every browser).
   if (playing.value) {
     playing.value = false
     requestAnimationFrame(() => {
       playing.value = true
     })
   }
+}
+
+function toggleAutoplay() {
+  autoplayNext.value = !autoplayNext.value
+  setAutoplayPref(autoplayNext.value)
+}
+
+function toggleShuffle() {
+  if (!playlist.value) return
+  setShuffle(!shuffleOn.value, props.id)
+  refreshPlaylist()
+}
+
+function toggleQueuePanel() {
+  queueOpen.value = !queueOpen.value
+}
+
+function dropFromQueue(episodeId) {
+  removeFromQueue(episodeId)
+  refreshPlaylist()
+  if (!(playlist.value?.queue?.length > 0)) queueOpen.value = false
+}
+
+function onQueueDragStart(index, event) {
+  dragFrom.value = index
+  dragOver.value = index
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', String(index))
+  }
+}
+
+function onQueueDragOver(index, event) {
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  dragOver.value = index
+}
+
+function onQueueDrop(index, event) {
+  event.preventDefault()
+  const from = dragFrom.value
+  dragFrom.value = null
+  dragOver.value = null
+  if (from == null || from === index) return
+  reorderQueue(from, index)
+  refreshPlaylist()
+}
+
+function onQueueDragEnd() {
+  dragFrom.value = null
+  dragOver.value = null
+}
+
+/** Remote / touch friendly reorder (also works with keyboard). */
+function shiftQueueItem(index, delta) {
+  moveQueueItem(index, delta)
+  refreshPlaylist()
+}
+
+function goEpisode(targetId) {
+  if (!targetId || advancing.value) return
+  jumpTo(targetId)
+  refreshPlaylist()
+  advancing.value = true
+  router.push({ name: 'watch', params: { id: targetId } })
+}
+
+/** Next: shuffle queue when shuffle is on, otherwise catalog order. */
+function goNext() {
+  if (advancing.value) return
+  if (shuffleOn.value) {
+    const upcoming = consumeNext(props.id)
+    refreshPlaylist()
+    if (!upcoming) return
+    advancing.value = true
+    router.push({ name: 'watch', params: { id: upcoming } })
+    return
+  }
+  goEpisode(nextId.value)
+}
+
+function onEnded() {
+  if (!autoplayNext.value || advancing.value) return
+  const upcoming = consumeNext(props.id)
+  refreshPlaylist()
+  if (!upcoming) return
+  advancing.value = true
+  router.push({ name: 'watch', params: { id: upcoming } })
 }
 </script>
 
@@ -121,12 +310,142 @@ function selectAudio(lang) {
       <h1 class="mb-4 text-3xl font-semibold tracking-tight text-white sm:text-4xl">
         {{ title }}
       </h1>
-      <p class="mb-6 flex flex-wrap items-center gap-2 text-sm text-zinc-400">
+      <p class="mb-4 flex flex-wrap items-center gap-2 text-sm text-zinc-400">
         <MediaBadges :cc="hasSubtitles" :audio-langs="audioLangs" />
         <span v-if="!hasSubtitles" class="text-zinc-500">
           No captions — add a matching .srt next to the video and restart the backend
         </span>
       </p>
+
+      <div
+        v-if="itemType === 'episode'"
+        class="mb-6 flex flex-wrap items-center gap-2"
+      >
+        <button
+          type="button"
+          class="inline-flex items-center rounded border px-2 py-1 text-[10px] font-semibold uppercase tracking-wider transition"
+          :class="
+            autoplayNext
+              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+              : 'border-zinc-600/50 bg-zinc-800/80 text-zinc-500'
+          "
+          @click="toggleAutoplay"
+        >
+          Autoplay Next {{ autoplayNext ? 'On' : 'Off' }}
+        </button>
+        <button
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded border px-2 py-1 text-[10px] font-semibold uppercase tracking-wider transition"
+          :class="
+            shuffleOn
+              ? 'border-sky-500/40 bg-sky-500/15 text-sky-300'
+              : 'border-zinc-600/50 bg-zinc-800/80 text-zinc-500'
+          "
+          :title="shuffleOn ? 'Shuffle on — tap to play in order' : 'Shuffle off — tap to shuffle'"
+          :aria-pressed="shuffleOn"
+          @click="toggleShuffle"
+        >
+          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5" />
+          </svg>
+          Shuffle {{ shuffleOn ? 'On' : 'Off' }}
+        </button>
+        <button
+          v-if="canEditQueue || queueHint"
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded border px-2 py-1 text-[10px] font-semibold uppercase tracking-wider transition"
+          :class="
+            queueOpen
+              ? 'border-white/25 bg-zinc-800 text-zinc-200'
+              : 'border-zinc-600/50 bg-zinc-800/80 text-zinc-500 hover:text-zinc-300'
+          "
+          @click="toggleQueuePanel"
+        >
+          {{ queueHint || 'Queue' }}
+          <span class="text-zinc-600">{{ queueOpen ? '▾' : '▸' }}</span>
+        </button>
+      </div>
+
+      <div
+        v-if="queueOpen && itemType === 'episode'"
+        class="mb-6 overflow-hidden rounded-xl border border-white/10 bg-zinc-900/70"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-white/5 px-4 py-2.5">
+          <p class="text-xs font-medium uppercase tracking-wider text-zinc-400">
+            {{ shuffleOn ? 'Shuffle queue' : 'Up next' }}
+          </p>
+          <p class="text-[11px] text-zinc-600">
+            ↑↓ to reorder · Remove skips this session
+          </p>
+        </div>
+        <ul v-if="queueItems.length" class="max-h-64 divide-y divide-white/5 overflow-y-auto">
+          <li
+            v-for="(item, index) in queueItems"
+            :key="item.id"
+            class="flex items-center gap-2 px-3 py-2.5 sm:gap-3 sm:px-4"
+            :class="{
+              'opacity-40': dragFrom === index,
+              'bg-sky-500/10': dragOver === index && dragFrom !== index,
+            }"
+            :draggable="true"
+            @dragstart="onQueueDragStart(index, $event)"
+            @dragover="onQueueDragOver(index, $event)"
+            @drop="onQueueDrop(index, $event)"
+            @dragend="onQueueDragEnd"
+          >
+            <span
+              class="drag-only-fine shrink-0 cursor-grab select-none text-zinc-600 active:cursor-grabbing"
+              title="Drag to reorder"
+              aria-hidden="true"
+            >
+              ⋮⋮
+            </span>
+            <span class="w-5 shrink-0 text-xs tabular-nums text-zinc-600 sm:w-6">{{ item.index }}</span>
+            <div class="min-w-0 flex-1">
+              <p class="text-[10px] font-medium uppercase tracking-wider text-rose-400/80">
+                {{ item.code }}
+              </p>
+              <p class="truncate text-sm text-zinc-200">{{ item.title }}</p>
+            </div>
+            <div class="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                class="rounded border border-zinc-600/50 bg-zinc-950/40 px-2 py-1.5 text-xs font-semibold text-zinc-300 transition hover:border-white/25 hover:text-white disabled:opacity-30"
+                :disabled="index === 0"
+                title="Move up"
+                aria-label="Move up"
+                @click="shiftQueueItem(index, -1)"
+                @mousedown.stop
+              >
+                ↑
+              </button>
+              <button
+                type="button"
+                class="rounded border border-zinc-600/50 bg-zinc-950/40 px-2 py-1.5 text-xs font-semibold text-zinc-300 transition hover:border-white/25 hover:text-white disabled:opacity-30"
+                :disabled="index >= queueItems.length - 1"
+                title="Move down"
+                aria-label="Move down"
+                @click="shiftQueueItem(index, 1)"
+                @mousedown.stop
+              >
+                ↓
+              </button>
+              <button
+                type="button"
+                class="rounded border border-zinc-600/50 px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500 transition hover:border-rose-500/40 hover:text-rose-300"
+                title="Remove from queue"
+                @click="dropFromQueue(item.id)"
+                @mousedown.stop
+              >
+                Remove
+              </button>
+            </div>
+          </li>
+        </ul>
+        <p v-else class="px-4 py-6 text-center text-sm text-zinc-500">
+          Queue is empty
+        </p>
+      </div>
 
       <div
         v-if="audioTracks.length > 1"
@@ -184,13 +503,14 @@ function selectAudio(lang) {
 
             <video
               v-else
-              :key="`player-${selectedAudioLang}`"
+              :key="`player-${selectedAudioLang}-${id}`"
               class="absolute inset-0 h-full w-full bg-black object-contain"
               :src="stream"
               controls
               autoplay
               playsinline
               crossorigin="anonymous"
+              @ended="onEnded"
             >
               <track
                 v-for="(track, i) in subtitleTracks"
@@ -205,8 +525,8 @@ function selectAudio(lang) {
           </Transition>
         </div>
 
-        <div class="flex items-start justify-between gap-6 px-6 py-5">
-          <div>
+        <div class="flex flex-wrap items-start justify-between gap-4 px-6 py-5">
+          <div class="min-w-0 flex-1">
             <h2 class="text-lg font-medium text-white">{{ title }}</h2>
             <p class="mt-1 text-sm text-zinc-400">
               Range-request stream · HTTP 206
@@ -220,11 +540,33 @@ function selectAudio(lang) {
               </template>
             </p>
           </div>
-          <span
-            class="rounded-full border border-rose-500/30 bg-rose-500/10 px-3 py-1 text-xs font-medium text-rose-300"
+
+          <div
+            v-if="itemType === 'episode'"
+            class="flex shrink-0 items-center gap-2"
           >
-            Local
-          </span>
+            <button
+              type="button"
+              class="rounded-lg border border-white/10 bg-zinc-950/60 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-white/25 hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
+              :disabled="!prevId"
+              @click="goEpisode(prevId)"
+            >
+              ← Previous
+            </button>
+            <button
+              type="button"
+              class="rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-35"
+              :class="
+                shuffleOn
+                  ? 'border-sky-500/40 bg-sky-500/10 text-sky-200 hover:bg-sky-500/20'
+                  : 'border-white/10 bg-zinc-950/60 text-zinc-300 hover:border-white/25 hover:text-white'
+              "
+              :disabled="!nextId"
+              @click="goNext"
+            >
+              {{ shuffleOn ? 'Next in Shuffle →' : 'Next →' }}
+            </button>
+          </div>
         </div>
       </article>
     </template>

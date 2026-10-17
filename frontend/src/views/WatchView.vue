@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import { fetchItem, subtitleUrl, videoUrl } from '../api'
+import MediaBadges from '../components/MediaBadges.vue'
 
 const props = defineProps({
   id: { type: String, required: true },
@@ -12,11 +13,14 @@ const error = ref(null)
 const title = ref('Watch')
 const backTo = ref({ name: 'library' })
 const hasSubtitles = ref(false)
+const subtitleTracks = ref([])
+const audioTracks = ref([])
+const audioLangs = ref([])
+const selectedAudioLang = ref('en')
 const posterSrc = ref(null)
 
-const stream = computed(() => videoUrl(props.id))
-const captions = computed(() =>
-  hasSubtitles.value ? subtitleUrl(props.id) : null
+const stream = computed(() =>
+  videoUrl(props.id, audioTracks.value.length > 1 ? selectedAudioLang.value : null)
 )
 
 async function resolveMeta() {
@@ -24,12 +28,41 @@ async function resolveMeta() {
   error.value = null
   playing.value = false
   hasSubtitles.value = false
+  subtitleTracks.value = []
+  audioTracks.value = []
+  audioLangs.value = []
+  selectedAudioLang.value = 'en'
   posterSrc.value = null
 
   try {
     const item = await fetchItem(props.id)
     hasSubtitles.value = Boolean(item.hasSubtitles)
     posterSrc.value = item.posterUrl || null
+
+    const tracks = Array.isArray(item.subtitles) ? item.subtitles : []
+    if (tracks.length > 0) {
+      subtitleTracks.value = tracks.map((t) => ({
+        ...t,
+        src: t.url || subtitleUrl(props.id, t.index),
+      }))
+    } else if (item.hasSubtitles) {
+      subtitleTracks.value = [
+        {
+          index: 0,
+          lang: 'en',
+          label: 'English',
+          src: subtitleUrl(props.id),
+        },
+      ]
+    }
+
+    audioTracks.value = Array.isArray(item.audioTracks) ? item.audioTracks : []
+    audioLangs.value = Array.isArray(item.audioLangs)
+      ? item.audioLangs
+      : audioTracks.value.map((t) => t.lang).filter(Boolean)
+    const preferred =
+      audioTracks.value.find((t) => t.lang === 'en') || audioTracks.value[0]
+    selectedAudioLang.value = preferred?.lang || 'en'
 
     if (item.type === 'episode') {
       const s = String(item.season).padStart(2, '0')
@@ -57,6 +90,18 @@ watch(() => props.id, resolveMeta)
 function playVideo() {
   playing.value = true
 }
+
+function selectAudio(lang) {
+  if (selectedAudioLang.value === lang) return
+  selectedAudioLang.value = lang
+  // Remount <video> with the other language file (works in every browser).
+  if (playing.value) {
+    playing.value = false
+    requestAnimationFrame(() => {
+      playing.value = true
+    })
+  }
+}
 </script>
 
 <template>
@@ -73,9 +118,36 @@ function playVideo() {
 
     <template v-else>
       <p class="mb-3 text-xs font-medium uppercase tracking-[0.22em] text-rose-400">Now playing</p>
-      <h1 class="mb-8 text-3xl font-semibold tracking-tight text-white sm:text-4xl">
+      <h1 class="mb-4 text-3xl font-semibold tracking-tight text-white sm:text-4xl">
         {{ title }}
       </h1>
+      <p class="mb-6 flex flex-wrap items-center gap-2 text-sm text-zinc-400">
+        <MediaBadges :cc="hasSubtitles" :audio-langs="audioLangs" />
+        <span v-if="!hasSubtitles" class="text-zinc-500">
+          No captions — add a matching .srt next to the video and restart the backend
+        </span>
+      </p>
+
+      <div
+        v-if="audioTracks.length > 1"
+        class="mb-6 flex flex-wrap items-center gap-2"
+      >
+        <span class="text-xs font-medium uppercase tracking-wider text-zinc-500">Audio</span>
+        <button
+          v-for="track in audioTracks"
+          :key="track.lang || track.index"
+          type="button"
+          class="rounded-lg border px-3 py-1.5 text-xs font-medium transition"
+          :class="
+            selectedAudioLang === track.lang
+              ? 'border-rose-500/50 bg-rose-500/15 text-rose-200'
+              : 'border-white/10 bg-zinc-900 text-zinc-400 hover:border-white/20 hover:text-zinc-200'
+          "
+          @click="selectAudio(track.lang)"
+        >
+          {{ track.label }}
+        </button>
+      </div>
 
       <article
         class="overflow-hidden rounded-2xl border border-white/10 bg-zinc-900/80 shadow-2xl shadow-black/40 ring-1 ring-white/5"
@@ -112,7 +184,7 @@ function playVideo() {
 
             <video
               v-else
-              key="player"
+              :key="`player-${selectedAudioLang}`"
               class="absolute inset-0 h-full w-full bg-black object-contain"
               :src="stream"
               controls
@@ -121,12 +193,13 @@ function playVideo() {
               crossorigin="anonymous"
             >
               <track
-                v-if="captions"
+                v-for="(track, i) in subtitleTracks"
+                :key="track.index ?? i"
                 kind="subtitles"
-                srclang="en"
-                label="English"
-                :src="captions"
-                default
+                :srclang="track.lang || 'en'"
+                :label="track.label || 'Subtitles'"
+                :src="track.src"
+                :default="i === 0"
               />
             </video>
           </Transition>
@@ -137,7 +210,14 @@ function playVideo() {
             <h2 class="text-lg font-medium text-white">{{ title }}</h2>
             <p class="mt-1 text-sm text-zinc-400">
               Range-request stream · HTTP 206
-              <template v-if="captions"> · WebVTT captions</template>
+              <template v-if="subtitleTracks.length">
+                · {{ subtitleTracks.length }} caption track{{
+                  subtitleTracks.length === 1 ? '' : 's'
+                }}
+              </template>
+              <template v-if="audioTracks.length > 1">
+                · {{ audioTracks.length }} audio files
+              </template>
             </p>
           </div>
           <span

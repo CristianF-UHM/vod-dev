@@ -1,5 +1,6 @@
 <script setup>
 import { computed } from 'vue'
+import MediaBadges from './MediaBadges.vue'
 
 const props = defineProps({
   to: { type: [String, Object], required: true },
@@ -8,9 +9,18 @@ const props = defineProps({
   subtitle: { type: String, default: '' },
   /** 'frame' = screenshot (landscape); 'external' / 'title' = poster-style (portrait) */
   posterSource: { type: String, default: 'title' },
+  /** true | false | 'partial' — captions availability */
+  cc: { type: [Boolean, String], default: null },
+  /** e.g. ['en','jp'] */
+  audioLangs: { type: Array, default: () => [] },
 })
 
 const isLandscape = computed(() => props.posterSource === 'frame')
+const showBadges = computed(
+  () =>
+    (props.cc !== null && props.cc !== undefined) ||
+    (props.audioLangs && props.audioLangs.length > 0)
+)
 </script>
 
 <template>
@@ -31,6 +41,9 @@ const isLandscape = computed(() => props.posterSource === 'frame')
       <div
         class="pointer-events-none absolute inset-0 bg-gradient-to-t from-zinc-950/90 via-transparent to-transparent opacity-80"
       />
+      <div v-if="showBadges" class="absolute right-2 top-2 z-10 max-w-[calc(100%-1rem)]">
+        <MediaBadges :cc="cc" :audio-langs="audioLangs" />
+      </div>
     </div>
     <div class="px-3 py-3">
       <p class="truncate text-sm font-medium text-white">{{ title }}</p>

@@ -58,6 +58,12 @@ export async function fetchLibrary() {
   return withNormalizedPosters(await res.json())
 }
 
+export async function fetchLibraryStatus() {
+  const res = await fetch(`${API_BASE}/library/status`)
+  if (!res.ok) throw new Error('Failed to load library status')
+  return res.json()
+}
+
 export async function fetchMovie(id) {
   const res = await fetch(`${API_BASE}/library/movies/${id}`)
   if (!res.ok) throw new Error('Movie not found')
@@ -76,12 +82,14 @@ export async function fetchItem(id) {
   return withNormalizedPosters(await res.json())
 }
 
-export function videoUrl(id) {
+export function videoUrl(id, audio) {
+  if (audio) return `${API_BASE}/video/${id}?audio=${encodeURIComponent(audio)}`
   return `${API_BASE}/video/${id}`
 }
 
-export function subtitleUrl(id) {
-  return `${API_BASE}/subtitles/${id}`
+export function subtitleUrl(id, track) {
+  if (track == null || track === '') return `${API_BASE}/subtitles/${id}`
+  return `${API_BASE}/subtitles/${id}/${track}`
 }
 
 export function posterUrl(id) {

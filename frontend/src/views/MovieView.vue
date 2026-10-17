@@ -1,6 +1,7 @@
 <script setup>
 import { onMounted, ref } from 'vue'
 import { fetchMovie } from '../api'
+import MediaBadges from '../components/MediaBadges.vue'
 
 const props = defineProps({
   id: { type: String, required: true },
@@ -50,10 +51,15 @@ onMounted(async () => {
           {{ movie.title }}
         </h1>
         <p v-if="movie.year" class="mt-2 text-sm text-zinc-400">{{ movie.year }}</p>
-        <p class="mt-4 max-w-xl text-sm leading-6 text-zinc-400">
-          Local file ·
-          <template v-if="movie.hasSubtitles">WebVTT captions available</template>
-          <template v-else>no captions matched</template>
+        <p class="mt-4 flex flex-wrap items-center gap-2 text-sm leading-6 text-zinc-400">
+          <span>Local file</span>
+          <MediaBadges
+            :cc="Boolean(movie.hasSubtitles)"
+            :audio-langs="movie.audioLangs || []"
+          />
+          <span v-if="!movie.hasSubtitles" class="text-zinc-500">
+            — drop an .srt beside the file if needed
+          </span>
         </p>
         <RouterLink
           :to="{ name: 'watch', params: { id: movie.id } }"

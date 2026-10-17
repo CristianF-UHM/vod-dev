@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import { fetchSeries } from '../api'
+import MediaBadges from '../components/MediaBadges.vue'
 
 const props = defineProps({
   id: { type: String, required: true },
@@ -34,7 +35,14 @@ async function load() {
 onMounted(load)
 watch(() => props.id, load)
 
+function seasonLabel(num) {
+  return num === 0 ? 'Specials' : `Season ${num}`
+}
+
 function episodeLabel(ep) {
+  if (ep.season === 0) {
+    return `Special ${String(ep.episode).padStart(2, '0')}`
+  }
   const s = String(ep.season).padStart(2, '0')
   const e = String(ep.episode).padStart(2, '0')
   return `S${s}E${e}`
@@ -72,9 +80,21 @@ function episodeLabel(ep) {
           <h1 class="text-4xl font-semibold tracking-tight text-white sm:text-5xl">
             {{ show.title }}
           </h1>
-          <p class="mt-3 text-sm text-zinc-400">
-            {{ show.seasonCount }} season{{ show.seasonCount === 1 ? '' : 's' }}
-            · {{ show.episodeCount }} episode{{ show.episodeCount === 1 ? '' : 's' }}
+          <p class="mt-3 flex flex-wrap items-center gap-2 text-sm text-zinc-400">
+            <span>
+              {{ show.seasonCount }} season{{ show.seasonCount === 1 ? '' : 's' }}
+              · {{ show.episodeCount }} episode{{ show.episodeCount === 1 ? '' : 's' }}
+            </span>
+            <MediaBadges
+              :cc="
+                show.hasSubtitles
+                  ? true
+                  : show.hasPartialSubtitles || show.subtitleCoverage === 'partial'
+                    ? 'partial'
+                    : false
+              "
+              :audio-langs="show.audioLangs || []"
+            />
           </p>
         </div>
       </div>
@@ -92,11 +112,11 @@ function episodeLabel(ep) {
           "
           @click="activeSeason = season.number"
         >
-          Season {{ season.number }}
+          {{ seasonLabel(season.number) }}
         </button>
       </div>
       <h2 v-else-if="activeSeason != null" class="mb-5 text-lg font-medium text-white">
-        Season {{ activeSeason }}
+        {{ seasonLabel(activeSeason) }}
       </h2>
 
       <ul class="divide-y divide-white/5 overflow-hidden rounded-xl border border-white/10 bg-zinc-900/60">
@@ -117,6 +137,10 @@ function episodeLabel(ep) {
               </p>
               <p class="truncate text-sm font-medium text-white">{{ ep.title }}</p>
             </div>
+            <MediaBadges
+              :cc="Boolean(ep.hasSubtitles)"
+              :audio-langs="ep.audioLangs || []"
+            />
             <span class="hidden text-xs text-zinc-500 sm:inline">Play →</span>
           </RouterLink>
         </li>

@@ -1,12 +1,13 @@
 <script setup>
 import { onMounted, onUnmounted, ref } from 'vue'
-import { fetchLibrary, fetchLibraryStatus } from '../api'
+import { fetchLibrary, fetchLibraryStatus, fetchProgress } from '../api'
 import PosterCard from '../components/PosterCard.vue'
 
 const loading = ref(true)
 const error = ref(null)
 const movies = ref([])
 const series = ref([])
+const continueWatching = ref([])
 const remuxBusy = ref(false)
 const remuxRemaining = ref(0)
 
@@ -17,6 +18,15 @@ async function loadLibrary() {
   const data = await fetchLibrary()
   movies.value = data.movies || []
   series.value = data.series || []
+}
+
+async function loadProgress() {
+  try {
+    const data = await fetchProgress()
+    continueWatching.value = data.continueWatching || []
+  } catch {
+    continueWatching.value = []
+  }
 }
 
 async function pollStatus() {
@@ -46,9 +56,13 @@ function startPolling() {
   pollTimer = setInterval(pollStatus, 5000)
 }
 
+function continueTo(row) {
+  return { name: 'watch', params: { id: row.id } }
+}
+
 onMounted(async () => {
   try {
-    await loadLibrary()
+    await Promise.all([loadLibrary(), loadProgress()])
     await pollStatus()
     if (remuxBusy.value) startPolling()
   } catch (e) {
@@ -83,6 +97,24 @@ onUnmounted(() => {
     <p v-else-if="error" class="text-sm text-rose-400">{{ error }}</p>
 
     <template v-else>
+      <section v-if="continueWatching.length" class="mb-14">
+        <h2 class="mb-5 text-lg font-medium text-white">Continue watching</h2>
+        <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+          <PosterCard
+            v-for="row in continueWatching"
+            :key="`cw-${row.id}`"
+            :to="continueTo(row)"
+            :poster-url="row.posterUrl"
+            :poster-source="row.posterSource || 'title'"
+            :title="row.title"
+            :subtitle="row.subtitle || ''"
+            :progress="
+              row.duration > 0 ? Math.min(1, row.position / row.duration) : 0
+            "
+          />
+        </div>
+      </section>
+
       <section v-if="movies.length" class="mb-14">
         <h2 class="mb-5 text-lg font-medium text-white">Movies</h2>
         <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">

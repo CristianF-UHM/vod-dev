@@ -218,7 +218,80 @@ function subtitleDefaultRank(track) {
   if (isEn && /dialogue/.test(title)) return 0;
   if (isEn && !/signs|songs|forced/.test(title)) return 1;
   if (isEn) return 2;
-  return 3;
+  if (track.lang === 'es' || /spanish|espa/.test(title)) return 3;
+  if (track.lang === 'ja' || /japanese|jpn/.test(title)) return 4;
+  return 5;
+}
+
+/** Only EN / ES / JA for the player. Unlabeled sole track → English. */
+const KEEP_SUB_LANGS = new Set(['en', 'es', 'ja']);
+
+function normalizeKeepLang(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const code = raw.trim().toLowerCase().replace(/[^a-z]/g, '');
+  if (!code || code === 'und') return null;
+  if (code === 'eng' || code.startsWith('en')) return 'en';
+  if (code === 'jpn' || code === 'jp' || code.startsWith('ja')) return 'ja';
+  if (code === 'spa' || code === 'es' || code.startsWith('es')) return 'es';
+  if (code.length >= 2) return code.slice(0, 2);
+  return code;
+}
+
+/**
+ * @param {{ lang?: string|null, title?: string|null, label?: string|null }[]} tracks
+ */
+function filterPreferredSubtitleTracks(tracks) {
+  if (!Array.isArray(tracks) || tracks.length === 0) return [];
+
+  const classified = tracks.map((t) => {
+    const blob = `${t.title || ''} ${t.label || ''}`.toLowerCase();
+    let lang = normalizeKeepLang(t.lang);
+    if (!lang) {
+      if (/english|\beng\b|ingles/.test(blob)) lang = 'en';
+      else if (/spanish|espa[nñ]ol|\besp\b|castellano/.test(blob)) lang = 'es';
+      else if (/japanese|\bjpn\b|\bjap\b/.test(blob)) lang = 'ja';
+    }
+
+    if (lang && KEEP_SUB_LANGS.has(lang)) {
+      return { ...t, lang, _keep: 'yes' };
+    }
+    if (
+      /french|fran[cç]ais|german|deutsch|korean|chinese|mandarin|russian|italian|portuguese|arabic|dutch|polish|swedish|turkish|thai|vietnamese|hindi/.test(
+        blob
+      )
+    ) {
+      return { ...t, _keep: 'no' };
+    }
+    if (lang && !KEEP_SUB_LANGS.has(lang)) {
+      return { ...t, _keep: 'no' };
+    }
+    return { ...t, _keep: 'unknown' };
+  });
+
+  const yes = classified.filter((t) => t._keep === 'yes');
+  const unknown = classified.filter((t) => t._keep === 'unknown');
+
+  let kept;
+  if (yes.length > 0) {
+    kept = yes;
+  } else if (unknown.length === 1) {
+    // Sole unlabeled track → English
+    kept = unknown.map((t) => ({
+      ...t,
+      lang: t.lang || 'en',
+      label: t.label && t.label !== 'Subtitles' ? t.label : 'English',
+    }));
+  } else if (tracks.length === 1 && unknown.length === 1) {
+    kept = unknown.map((t) => ({
+      ...t,
+      lang: 'en',
+      label: t.label && t.label !== 'Subtitles' ? t.label : 'English',
+    }));
+  } else {
+    kept = [];
+  }
+
+  return kept.map(({ _keep, ...rest }) => rest);
 }
 
 /**
@@ -257,8 +330,9 @@ function resolveAllSubtitlesForVideo(dir, videoPath) {
         });
       }
       if (fromManifest.length > 0) {
-        fromManifest.sort((a, b) => subtitleDefaultRank(a) - subtitleDefaultRank(b));
-        return fromManifest;
+        const filtered = filterPreferredSubtitleTracks(fromManifest);
+        filtered.sort((a, b) => subtitleDefaultRank(a) - subtitleDefaultRank(b));
+        return filtered;
       }
     } catch {
       /* fall through to loose scan */
@@ -292,11 +366,12 @@ function resolveAllSubtitlesForVideo(dir, videoPath) {
   });
 
   const seen = new Set();
-  return matched.filter((m) => {
+  const unique = matched.filter((m) => {
     if (seen.has(m.path)) return false;
     seen.add(m.path);
     return true;
   });
+  return filterPreferredSubtitleTracks(unique);
 }
 
 // ---------------------------------------------------------------------------
@@ -309,6 +384,7 @@ module.exports = {
   convertAllSrtInDir,
   resolveSubtitleForVideo,
   resolveAllSubtitlesForVideo,
+  filterPreferredSubtitleTracks,
   parseSubtitleLang,
   normalizeStem,
   overlapScore,

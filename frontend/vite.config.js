@@ -13,6 +13,7 @@ export default defineConfig({
       '/video': 'http://127.0.0.1:5000',
       '/subtitles': 'http://127.0.0.1:5000',
       '/poster': 'http://127.0.0.1:5000',
+      '/progress': 'http://127.0.0.1:5000',
       '/meta': 'http://127.0.0.1:5000',
     },
   },

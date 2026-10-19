@@ -9,7 +9,7 @@ const hostLabel = typeof window !== 'undefined' ? window.location.host : ''
     />
 
     <header class="relative z-10 border-b border-white/5 bg-zinc-950/80 backdrop-blur">
-      <div class="mx-auto flex max-w-6xl items-center justify-between px-6 py-5">
+      <div class="mx-auto flex max-w-6xl items-center justify-between gap-4 px-6 py-4 sm:py-5">
         <RouterLink to="/" class="flex items-center gap-3">
           <span
             class="flex h-9 w-9 items-center justify-center rounded-lg bg-rose-600 font-semibold tracking-tight"
@@ -21,7 +21,7 @@ const hostLabel = typeof window !== 'undefined' ? window.location.host : ''
             <p class="text-xs text-zinc-400">Local video on demand</p>
           </div>
         </RouterLink>
-        <p class="hidden text-xs text-zinc-500 sm:block">
+        <p class="truncate text-right text-[11px] text-zinc-500 sm:text-xs">
           Streaming via {{ hostLabel || 'LAN' }}
         </p>
       </div>

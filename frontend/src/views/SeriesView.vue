@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { fetchSeries } from '../api'
+import { fetchSeries, fetchSeriesProgress } from '../api'
 import MediaBadges from '../components/MediaBadges.vue'
 import { flattenEpisodeIds, startSequential, startShuffle } from '../playlist'
 
@@ -13,21 +13,59 @@ const router = useRouter()
 const loading = ref(true)
 const error = ref(null)
 const show = ref(null)
-const activeSeason = ref(null)
+const activeSeasonKey = ref(null)
+const continueRow = ref(null)
+/** @type {import('vue').Ref<Record<string, { position: number, duration: number, completed?: boolean }>>} */
+const episodeProgress = ref({})
 
 const seasons = computed(() => show.value?.seasons || [])
-const episodes = computed(() => {
-  const season = seasons.value.find((s) => s.number === activeSeason.value)
-  return season?.episodes || []
-})
+const activeSeason = computed(() =>
+  seasons.value.find((s) => seasonKey(s) === activeSeasonKey.value)
+)
+const episodes = computed(() => activeSeason.value?.episodes || [])
 const allEpisodeIds = computed(() => flattenEpisodeIds(show.value))
+
+function seasonKey(season) {
+  return season.key || `${season.kind || 'season'}:${season.number}`
+}
+
+function seasonLabel(season) {
+  if (!season) return ''
+  if (season.label) return season.label
+  if (season.kind === 'extras') {
+    return season.number
+      ? `Extras Season ${String(season.number).padStart(2, '0')}`
+      : 'Extras'
+  }
+  if (season.number === 0 || season.kind === 'specials') return 'Specials'
+  return `Season ${season.number}`
+}
 
 async function load() {
   loading.value = true
   error.value = null
   try {
     show.value = await fetchSeries(props.id)
-    activeSeason.value = show.value.seasons?.[0]?.number ?? null
+    activeSeasonKey.value = show.value.seasons?.[0]
+      ? seasonKey(show.value.seasons[0])
+      : null
+    try {
+      const prog = await fetchSeriesProgress(props.id)
+      continueRow.value = prog.continue || null
+      episodeProgress.value = prog.episodes || {}
+      // Prefer focusing the season that has continue progress
+      if (continueRow.value?.season != null) {
+        const match = show.value.seasons.find(
+          (s) =>
+            (s.kind || 'season') === 'season' &&
+            s.number === continueRow.value.season
+        )
+        if (match) activeSeasonKey.value = seasonKey(match)
+      }
+    } catch {
+      continueRow.value = null
+      episodeProgress.value = {}
+    }
   } catch (e) {
     error.value = e.message || 'Series not found'
     show.value = null
@@ -39,17 +77,23 @@ async function load() {
 onMounted(load)
 watch(() => props.id, load)
 
-function seasonLabel(num) {
-  return num === 0 ? 'Specials' : `Season ${num}`
-}
-
 function episodeLabel(ep) {
-  if (ep.season === 0) {
+  if (ep.groupKind === 'extras' || activeSeason.value?.kind === 'extras') {
+    return ep.episode ? `Extra ${String(ep.episode).padStart(2, '0')}` : 'Extra'
+  }
+  if (ep.season === 0 || ep.groupKind === 'specials') {
     return `Special ${String(ep.episode).padStart(2, '0')}`
   }
   const s = String(ep.season).padStart(2, '0')
   const e = String(ep.episode).padStart(2, '0')
   return `S${s}E${e}`
+}
+
+function progressRatio(ep) {
+  const p = episodeProgress.value[ep.id]
+  if (!p || p.completed) return null
+  if (!(p.duration > 0) || !(p.position > 5)) return null
+  return Math.min(1, p.position / p.duration)
 }
 
 function goWatch(episodeId) {
@@ -62,6 +106,13 @@ function playFromSeason() {
   if (!first) return
   startSequential(props.id, allEpisodeIds.value, first.id)
   goWatch(first.id)
+}
+
+function continueWatching() {
+  const row = continueRow.value
+  if (!row?.id) return
+  startSequential(props.id, allEpisodeIds.value, row.id)
+  goWatch(row.id)
 }
 
 /** Shuffle every episode in the show; no repeats until the deck is empty. */
@@ -110,7 +161,7 @@ function playEpisode(ep) {
           </h1>
           <p class="mt-3 flex flex-wrap items-center gap-2 text-sm text-zinc-400">
             <span>
-              {{ show.seasonCount }} season{{ show.seasonCount === 1 ? '' : 's' }}
+              {{ show.seasonCount }} group{{ show.seasonCount === 1 ? '' : 's' }}
               · {{ show.episodeCount }} episode{{ show.episodeCount === 1 ? '' : 's' }}
             </span>
             <MediaBadges
@@ -126,12 +177,28 @@ function playEpisode(ep) {
           </p>
           <div class="mt-6 flex flex-wrap gap-3">
             <button
+              v-if="continueRow"
               type="button"
-              class="rounded-lg border border-rose-500/40 bg-rose-500/15 px-4 py-2 text-sm font-medium text-rose-100 transition hover:bg-rose-500/25 disabled:opacity-40"
+              class="rounded-lg border border-rose-500/40 bg-rose-500/15 px-4 py-2 text-sm font-medium text-rose-100 transition hover:bg-rose-500/25"
+              @click="continueWatching"
+            >
+              Continue
+              <span v-if="continueRow.subtitle" class="ml-1 font-normal text-rose-200/70">
+                {{ continueRow.subtitle }}
+              </span>
+            </button>
+            <button
+              type="button"
+              class="rounded-lg border px-4 py-2 text-sm font-medium transition disabled:opacity-40"
+              :class="
+                continueRow
+                  ? 'border-white/15 bg-zinc-900 text-zinc-200 hover:border-white/30 hover:text-white'
+                  : 'border-rose-500/40 bg-rose-500/15 text-rose-100 hover:bg-rose-500/25'
+              "
               :disabled="!episodes.length"
               @click="playFromSeason"
             >
-              Play
+              {{ continueRow ? 'Play season' : 'Play' }}
             </button>
             <button
               type="button"
@@ -148,20 +215,20 @@ function playEpisode(ep) {
       <div v-if="seasons.length > 1" class="mb-6 flex flex-wrap gap-2">
         <button
           v-for="season in seasons"
-          :key="season.number"
+          :key="seasonKey(season)"
           type="button"
           class="rounded-lg border px-3 py-1.5 text-xs font-medium transition"
           :class="
-            activeSeason === season.number
+            activeSeasonKey === seasonKey(season)
               ? 'border-rose-500/50 bg-rose-500/15 text-rose-200'
               : 'border-white/10 bg-zinc-900 text-zinc-400 hover:border-white/20 hover:text-zinc-200'
           "
-          @click="activeSeason = season.number"
+          @click="activeSeasonKey = seasonKey(season)"
         >
-          {{ seasonLabel(season.number) }}
+          {{ seasonLabel(season) }}
         </button>
       </div>
-      <h2 v-else-if="activeSeason != null" class="mb-5 text-lg font-medium text-white">
+      <h2 v-else-if="activeSeason" class="mb-5 text-lg font-medium text-white">
         {{ seasonLabel(activeSeason) }}
       </h2>
 
@@ -169,7 +236,7 @@ function playEpisode(ep) {
         <li v-for="ep in episodes" :key="ep.id">
           <button
             type="button"
-            class="flex w-full items-center gap-4 px-4 py-3 text-left transition hover:bg-white/5"
+            class="relative flex w-full items-center gap-4 px-4 py-3 text-left transition hover:bg-white/5"
             @click="playEpisode(ep)"
           >
             <img
@@ -181,8 +248,24 @@ function playEpisode(ep) {
             <div class="min-w-0 flex-1">
               <p class="text-xs font-medium uppercase tracking-wider text-rose-400/80">
                 {{ episodeLabel(ep) }}
+                <span
+                  v-if="episodeProgress[ep.id]?.completed"
+                  class="ml-2 font-normal normal-case tracking-normal text-zinc-600"
+                >
+                  Watched
+                </span>
               </p>
               <p class="truncate text-sm font-medium text-white">{{ ep.title }}</p>
+              <div
+                v-if="progressRatio(ep) != null"
+                class="mt-2 h-1 max-w-[12rem] overflow-hidden rounded-full bg-zinc-800"
+                aria-hidden="true"
+              >
+                <div
+                  class="h-full rounded-full bg-rose-500"
+                  :style="{ width: `${Math.round(progressRatio(ep) * 100)}%` }"
+                />
+              </div>
             </div>
             <MediaBadges
               :cc="Boolean(ep.hasSubtitles)"

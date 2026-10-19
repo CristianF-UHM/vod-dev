@@ -11,10 +11,6 @@ body {
   background: #09090b;
 }
 
-/*
- * TV / remote: browsers map direction keys to focus movement when
- * elements are focusable. Make the focused control obvious.
- */
 :focus {
   outline: none;
 }

@@ -38,10 +38,13 @@ const {
 const { generateAllPosters, ensurePoster } = require('./posters');
 const { createRemuxQueue, listMkvRecursive } = require('./remux');
 const { ensureSubtitlesForVideo, ensureSubtitlesInDir } = require('./extractSubs');
+const { createProgressStore } = require('./progress');
 
 const PORT = 5000;
 const RESOURCES_DIR = path.join(__dirname, '..', 'resources');
 const POSTER_CACHE_DIR = path.join(RESOURCES_DIR, '.cache', 'posters');
+const PROGRESS_FILE = path.join(RESOURCES_DIR, '.cache', 'progress.json');
+const progressStore = createProgressStore(PROGRESS_FILE);
 
 /** Extension → Content-Type for /video responses. */
 const CONTENT_TYPES = {
@@ -256,6 +259,7 @@ app.use(
     exposedHeaders: ['Content-Range', 'Accept-Ranges', 'Content-Length'],
   })
 );
+app.use(express.json({ limit: '64kb' }));
 
 // ---------------------------------------------------------------------------
 // 5. Routes
@@ -381,6 +385,49 @@ app.get('/poster/:id', (req, res) => {
   // Short cache — poster URLs also include ?v=mtime so svg→jpg swaps bust immediately.
   res.setHeader('Cache-Control', 'public, max-age=60, must-revalidate');
   fs.createReadStream(item.posterPath).pipe(res);
+});
+
+/**
+ * GET /progress — snapshot + Continue Watching rows.
+ * GET /progress/:id — one item.
+ * PUT /progress/:id — upsert { position, duration, ... }.
+ * DELETE /progress/:id — clear one item.
+ */
+app.get('/progress', (_req, res) => {
+  const snap = progressStore.snapshot();
+  res.json({
+    ...snap,
+    continueWatching: progressStore.listContinue(catalog),
+  });
+});
+
+app.get('/progress/series/:seriesId', (req, res) => {
+  const seriesId = req.params.seriesId;
+  const cursor = progressStore.getSeries(seriesId);
+  const episodes = progressStore.seriesEpisodeProgress(seriesId);
+  const cont = progressStore
+    .listContinue(catalog, { limit: 50 })
+    .find((row) => row.seriesId === seriesId);
+  res.json({ seriesId, cursor, episodes, continue: cont || null });
+});
+
+app.get('/progress/:id', (req, res) => {
+  const entry = progressStore.get(req.params.id);
+  if (!entry) return res.status(404).json({ error: 'No progress for that id.' });
+  res.json(entry);
+});
+
+app.put('/progress/:id', (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const entry = progressStore.upsert(req.params.id, body);
+  if (!entry) return res.status(400).json({ error: 'Nothing to save.' });
+  res.json(entry);
+});
+
+app.delete('/progress/:id', (req, res) => {
+  const ok = progressStore.remove(req.params.id);
+  if (!ok) return res.status(404).json({ error: 'No progress for that id.' });
+  res.json({ ok: true });
 });
 
 /**

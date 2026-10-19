@@ -109,7 +109,7 @@ function parseTitleYear(raw) {
   return { title: toDisplayTitle(cleaned) || stripReleaseNoise(raw) || raw, year };
 }
 
-/** Extract SxxEyy (or NxNN / Episode N) from a filename stem. */
+/** Extract SxxEyy (or NxNN / Episode N / anime _-_NN_-_) from a filename stem. */
 function parseEpisodeCodes(stem) {
   const se = stem.match(/[Ss](\d{1,2})[Ee](\d{1,3})/);
   if (se) {
@@ -124,6 +124,14 @@ function parseEpisodeCodes(stem) {
   const epOnly = stem.match(/\b(?:episode|ep|e)\s*(\d{1,3})\b/i);
   if (epOnly) {
     return { season: null, episode: Number(epOnly[1]) };
+  }
+
+  // Fansub / BD release style: Show_-_01_(tags) or Show - 01 - Title
+  const anime =
+    stem.match(/[_-][_-](\d{1,3})[_-](?:[_-]|[\s(])/) ||
+    stem.match(/\s+-\s+(\d{1,3})\s+-\s+/);
+  if (anime) {
+    return { season: null, episode: Number(anime[1]) };
   }
 
   return null;
@@ -153,6 +161,68 @@ function parseSeasonFolder(name) {
   if (/specials?/i.test(name)) return 0;
   const m = name.match(/season\s*(\d{1,2})/i) || name.match(/^s(\d{1,2})$/i);
   return m ? Number(m[1]) : null;
+}
+
+/** Folders that hold bonuses / deleted scenes / music videos / etc. */
+const EXTRAS_FOLDER_RE =
+  /^(extras?|bonus(es)?|deleted(\s*scenes?)?|music\s*videos?|featurettes?|omake|special\s*features?|trailers?|shorts?|ncop|nced|menus?)$/i;
+
+/**
+ * Classify a show child folder for catalog grouping.
+ * @returns {{ kind: 'season'|'extras'|'specials', seasonNum: number|null, label: string }}
+ */
+function classifyShowChildFolder(name) {
+  const n = String(name || '').trim();
+
+  if (/^specials?$/i.test(n)) {
+    return { kind: 'specials', seasonNum: 0, label: 'Specials' };
+  }
+
+  // Extras Season 01 / Season 01 Extras / S01 Extras / Extras S01
+  const extrasSeason =
+    n.match(/^extras?\s*[-–—_]?\s*(?:season\s*)?(\d{1,2})$/i) ||
+    n.match(/^(?:season\s*)?(\d{1,2})\s*[-–—_]?\s*extras?$/i) ||
+    n.match(/^s(\d{1,2})\s*[-–—_]?\s*extras?$/i) ||
+    n.match(/^extras?\s*s(\d{1,2})$/i);
+  if (extrasSeason) {
+    const seasonNum = Number(extrasSeason[1]);
+    return {
+      kind: 'extras',
+      seasonNum,
+      label: `Extras Season ${String(seasonNum).padStart(2, '0')}`,
+    };
+  }
+
+  if (EXTRAS_FOLDER_RE.test(n) || /\b(extra|bonus|deleted\s*scene|music\s*video|featurette|omake)\b/i.test(n)) {
+    return { kind: 'extras', seasonNum: null, label: 'Extras' };
+  }
+
+  const seasonNum = parseSeasonFolder(n);
+  if (seasonNum === 0) {
+    return { kind: 'specials', seasonNum: 0, label: 'Specials' };
+  }
+  if (seasonNum != null) {
+    return {
+      kind: 'season',
+      seasonNum,
+      label: `Season ${String(seasonNum).padStart(2, '0')}`,
+    };
+  }
+
+  // Unknown folder name — keep prior behavior (treat as Season 01 content)
+  return { kind: 'season', seasonNum: 1, label: n };
+}
+
+function seasonGroupSortKey(group) {
+  // Main seasons first (autoplay / tabs), then extras, then specials —
+  // so extras never sit between Season N and Season N+1.
+  if (group.kind === 'specials') return 200000 + (group.number || 0);
+  if (group.kind === 'extras') {
+    // Untied "Extras" before per-season extras blocks
+    if (group.number == null || group.number === 0) return 100000;
+    return 100000 + group.number;
+  }
+  return group.number || 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -315,18 +385,44 @@ function movieRecord(resourcesDir, videoPath, titleHint) {
   };
 }
 
-function episodeRecord(resourcesDir, videoPath, showTitle, seasonHint) {
+function episodeRecord(resourcesDir, videoPath, showTitle, seasonHint, group = null) {
   const canonRel = canonicalRelPath(resourcesDir, videoPath);
   const id = makeId(canonRel);
   const stem = stripAudioLangSuffix(path.basename(videoPath, path.extname(videoPath)));
   const codes = parseEpisodeCodes(stem);
+  const kind = group?.kind || 'season';
   const season =
-    codes?.season != null ? codes.season : seasonHint != null ? seasonHint : 1;
+    kind === 'extras'
+      ? group.seasonNum != null
+        ? group.seasonNum
+        : 0
+      : codes?.season != null
+        ? codes.season
+        : seasonHint != null
+          ? seasonHint
+          : 1;
   const episode = codes?.episode != null ? codes.episode : 1;
   const episodeTitle = parseEpisodeTitle(stem, showTitle);
   const { subtitlePath, subtitles } = attachSubtitles(videoPath);
   const audioTracks = attachAudioTracks(videoPath);
   const defaultPath = audioTracks.find((t) => t.lang === 'en')?.filePath || videoPath;
+
+  const groupLabel =
+    group?.label ||
+    (kind === 'specials'
+      ? 'Specials'
+      : kind === 'extras'
+        ? group?.seasonNum != null
+          ? `Extras Season ${String(group.seasonNum).padStart(2, '0')}`
+          : 'Extras'
+        : `Season ${String(season).padStart(2, '0')}`);
+
+  const listGroup =
+    kind === 'extras'
+      ? `extras:${group?.seasonNum != null ? group.seasonNum : 'all'}`
+      : kind === 'specials'
+        ? 'specials:0'
+        : `season:${season}`;
 
   return {
     id,
@@ -335,6 +431,9 @@ function episodeRecord(resourcesDir, videoPath, showTitle, seasonHint) {
     season,
     episode,
     showTitle,
+    groupKind: kind,
+    groupLabel,
+    listGroup,
     videoPath: defaultPath,
     subtitlePath,
     subtitles,
@@ -380,6 +479,14 @@ function scanMovies(resourcesDir) {
   return movies;
 }
 
+function pushVideosAsEpisodes(episodes, resourcesDir, videos, showTitle, group) {
+  const seasonHint =
+    group.kind === 'season' ? group.seasonNum : group.kind === 'specials' ? 0 : group.seasonNum;
+  for (const video of videos) {
+    episodes.push(episodeRecord(resourcesDir, video, showTitle, seasonHint, group));
+  }
+}
+
 function scanSeries(resourcesDir) {
   const tvDir = path.join(resourcesDir, 'TV');
   const seriesList = [];
@@ -395,16 +502,37 @@ function scanSeries(resourcesDir) {
       if (child.name.startsWith('.')) continue;
 
       if (child.isDirectory()) {
-        const seasonNum = parseSeasonFolder(child.name) ?? 1;
-        const seasonDir = path.join(showDir, child.name);
-        for (const video of listPreferredVideosInDir(seasonDir)) {
-          episodes.push(episodeRecord(resourcesDir, video, showTitle, seasonNum));
+        const cls = classifyShowChildFolder(child.name);
+        const childDir = path.join(showDir, child.name);
+        pushVideosAsEpisodes(
+          episodes,
+          resourcesDir,
+          listPreferredVideosInDir(childDir),
+          showTitle,
+          cls
+        );
+
+        // Season N / Extras / … → Extras Season N (not mixed into main episodes)
+        if (cls.kind === 'season') {
+          for (const sub of listEntries(childDir)) {
+            if (!sub.isDirectory() || sub.name.startsWith('.')) continue;
+            const subCls = classifyShowChildFolder(sub.name);
+            if (subCls.kind !== 'extras') continue;
+            const extrasGroup = {
+              kind: 'extras',
+              seasonNum: cls.seasonNum,
+              label: `Extras Season ${String(cls.seasonNum).padStart(2, '0')}`,
+            };
+            pushVideosAsEpisodes(
+              episodes,
+              resourcesDir,
+              listPreferredVideosInDir(path.join(childDir, sub.name)),
+              showTitle,
+              extrasGroup
+            );
+          }
         }
         continue;
-      }
-
-      if (child.isFile() && isVideoFile(child.name)) {
-        // Defer: collect loose files, then prefer per-stem below
       }
     }
 
@@ -422,35 +550,57 @@ function scanSeries(resourcesDir) {
     }
     for (const group of looseByStem.values()) {
       const video = preferVideo(group);
-      if (video) episodes.push(episodeRecord(resourcesDir, video, showTitle, null));
+      if (video) {
+        episodes.push(
+          episodeRecord(resourcesDir, video, showTitle, null, {
+            kind: 'season',
+            seasonNum: null,
+            label: null,
+          })
+        );
+      }
     }
 
     if (episodes.length === 0) continue;
 
-    // One row per SxxExx — .en/.ja copies are audio variants, not separate episodes
+    // One row per SxxExx in main seasons; extras/specials dedupe by path
     const deduped = dedupeEpisodesByNumber(episodes);
-    deduped.sort((a, b) => a.season - b.season || a.episode - b.episode);
+    deduped.sort((a, b) => a.season - b.season || a.episode - b.episode || a.title.localeCompare(b.title));
 
     const seasonsMap = new Map();
     for (const ep of deduped) {
-      if (!seasonsMap.has(ep.season)) seasonsMap.set(ep.season, []);
-      seasonsMap.get(ep.season).push(ep);
+      const key = ep.listGroup || `season:${ep.season}`;
+      if (!seasonsMap.has(key)) {
+        seasonsMap.set(key, {
+          key,
+          kind: ep.groupKind || 'season',
+          number: ep.groupKind === 'extras' ? ep.season || 0 : ep.season,
+          label:
+            ep.groupLabel ||
+            (ep.season === 0 ? 'Specials' : `Season ${String(ep.season).padStart(2, '0')}`),
+          episodes: [],
+        });
+      }
+      seasonsMap.get(key).episodes.push(ep);
     }
+
+    const seasons = [...seasonsMap.values()].sort(
+      (a, b) => seasonGroupSortKey(a) - seasonGroupSortKey(b)
+    );
 
     const showRel = relFrom(resourcesDir, showDir);
     const seriesId = makeId(`series:${showRel}`);
+    const mainEp =
+      deduped.find((e) => e.groupKind === 'season') || deduped[0];
 
     seriesList.push({
       id: seriesId,
       type: 'series',
       title: showTitle,
-      seasons: [...seasonsMap.entries()]
-        .sort((a, b) => a[0] - b[0])
-        .map(([number, eps]) => ({ number, episodes: eps })),
+      seasons,
       posterSource: 'title',
       posterPath: null,
-      // First episode video used for frame poster generation
-      posterVideoPath: deduped[0].videoPath,
+      posterVideoPath: mainEp.videoPath,
       metadata: emptyMetadata(),
     });
   }
@@ -473,7 +623,10 @@ function episodeQuality(ep) {
 function dedupeEpisodesByNumber(episodes) {
   const byKey = new Map();
   for (const ep of episodes) {
-    const key = `${ep.season}:${ep.episode}`;
+    const key =
+      ep.groupKind === 'extras' || ep.groupKind === 'specials'
+        ? `path:${ep.relPath}`
+        : `${ep.listGroup || 'season'}:${ep.season}:${ep.episode}`;
     const prev = byKey.get(key);
     if (!prev || episodeQuality(ep) > episodeQuality(prev)) {
       byKey.set(key, ep);
@@ -659,8 +812,22 @@ function publicSeriesDetail(show) {
   return {
     ...publicSeriesSummary(show),
     seasons: show.seasons.map((s) => ({
+      key: s.key || `${s.kind || 'season'}:${s.number}`,
       number: s.number,
-      episodes: s.episodes.map(publicEpisode),
+      kind: s.kind || 'season',
+      label:
+        s.label ||
+        (s.kind === 'extras'
+          ? s.number
+            ? `Extras Season ${String(s.number).padStart(2, '0')}`
+            : 'Extras'
+          : s.number === 0
+            ? 'Specials'
+            : `Season ${String(s.number).padStart(2, '0')}`),
+      episodes: s.episodes.map((ep) => ({
+        ...publicEpisode(ep),
+        groupKind: ep.groupKind || s.kind || 'season',
+      })),
     })),
   };
 }

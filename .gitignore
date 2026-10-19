@@ -1,12 +1,42 @@
 node_modules
 dist
 backend/sample.mp4
+
+# Local media library (keep folder structure via .gitkeep only)
 resources/**/*.mkv
 resources/**/*.mp4
+resources/**/*.m4v
+resources/**/*.avi
+resources/**/*.mov
+resources/**/*.wmv
+resources/**/*.ts
+resources/**/*.m2ts
 resources/**/*.webm
 resources/**/*.ogg
+resources/**/*.flac
+resources/**/*.aac
+resources/**/*.mka
+
+# Sidecar / derived per-episode files
 resources/**/*.srt
 resources/**/*.vtt
+resources/**/*.ass
+resources/**/*.ssa
+resources/**/*.subs.json
+resources/**/*.nfo
+resources/**/*.jpg
+resources/**/*.jpeg
+resources/**/*.png
+resources/**/*.webp
+
+# Runtime cache (posters, watch progress, etc.)
 resources/.cache/
+
+# Show-specific rename / metadata helpers dropped in resources/
+resources/*_episodes*.json
+resources/*_episodes_fixed.json
+
+# OS / logs
 .DS_Store
+Thumbs.db
 *.log

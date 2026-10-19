@@ -1,8 +1,16 @@
 <script setup>
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { fetchItem, fetchSeries, subtitleUrl, videoUrl } from '../api'
+import {
+  fetchItem,
+  fetchProgressItem,
+  fetchSeries,
+  saveProgress,
+  subtitleUrl,
+  videoUrl,
+} from '../api'
 import MediaBadges from '../components/MediaBadges.vue'
+import { enableRemoteSeek } from '../remoteSeek'
 import {
   clearPlaylist,
   consumeNext,
@@ -45,6 +53,9 @@ const itemType = ref(null)
 const autoplayNext = ref(getAutoplayPref())
 const playlist = ref(readPlaylist())
 const advancing = ref(false)
+/** Keep native fullscreen across episode changes when possible. */
+const stayFullscreen = ref(false)
+const playerRef = ref(null)
 const prevId = ref(null)
 const nextId = ref(null)
 const queueOpen = ref(false)
@@ -52,6 +63,45 @@ const dragFrom = ref(null)
 const dragOver = ref(null)
 /** @type {import('vue').Ref<Map<string, { id: string, title: string, code: string }>>} */
 const episodeMeta = ref(new Map())
+
+/** Resume target (seconds); null = start from beginning. */
+const resumeAt = ref(null)
+let resumeApplied = false
+let lastProgressSaveAt = 0
+/** @type {null | { id: string, type: string, title: string, seriesId: string|null, seriesTitle: string|null, season: number|null, episode: number|null }} */
+let progressContext = null
+
+/** True while chrome can stay up during a soft episode advance. */
+const showPlayerShell = computed(() => Boolean(playing.value || (!loading.value && !error.value)))
+
+function fullscreenElement() {
+  return document.fullscreenElement || document.webkitFullscreenElement || null
+}
+
+function isOurPlayerFullscreen() {
+  const fs = fullscreenElement()
+  const el = playerRef.value
+  if (!fs || !el) return false
+  return fs === el || fs.contains?.(el) || el.contains?.(fs)
+}
+
+function captureFullscreenIntent() {
+  stayFullscreen.value = isOurPlayerFullscreen()
+}
+
+async function restoreFullscreenIfNeeded() {
+  if (!stayFullscreen.value) return
+  await nextTick()
+  const el = playerRef.value
+  if (!el || isOurPlayerFullscreen()) return
+  try {
+    if (el.requestFullscreen) await el.requestFullscreen()
+    else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen()
+    else if (el.webkitEnterFullscreen) el.webkitEnterFullscreen()
+  } catch {
+    // Gesture / policy blocked — user can re-enter from controls
+  }
+}
 
 const stream = computed(() =>
   videoUrl(props.id, audioTracks.value.length > 1 ? selectedAudioLang.value : null)
@@ -109,19 +159,84 @@ async function ensureSeriesPlaylist(item) {
   refreshPlaylist()
 }
 
+async function loadResumePoint(itemId) {
+  resumeApplied = false
+  resumeAt.value = null
+  try {
+    const saved = await fetchProgressItem(itemId)
+    if (!saved || saved.completed) return
+    const pos = Number(saved.position) || 0
+    const dur = Number(saved.duration) || 0
+    if (pos < 15) return
+    if (dur > 0 && dur - pos < 30) return
+    resumeAt.value = pos
+  } catch {
+    /* progress is best-effort */
+  }
+}
+
+function applyResumeIfNeeded(video) {
+  if (resumeApplied || resumeAt.value == null || !video) return
+  const target = resumeAt.value
+  resumeApplied = true
+  try {
+    if (Math.abs((video.currentTime || 0) - target) > 1.5) {
+      video.currentTime = target
+    }
+  } catch {
+    resumeApplied = false
+  }
+}
+
+async function persistProgress({ completed = false, force = false } = {}) {
+  const ctx = progressContext
+  const video = playerRef.value
+  if (!ctx?.id) return
+  const position = completed
+    ? Number(video?.duration) || 0
+    : Number(video?.currentTime) || 0
+  const duration = Number(video?.duration) || 0
+  if (!completed && !force && position < 5) return
+
+  const now = Date.now()
+  if (!completed && !force && now - lastProgressSaveAt < 10000) return
+  lastProgressSaveAt = now
+
+  try {
+    await saveProgress(ctx.id, {
+      position: completed && duration ? duration : position,
+      duration,
+      completed,
+      type: ctx.type,
+      title: ctx.title,
+      seriesId: ctx.seriesId,
+      seriesTitle: ctx.seriesTitle,
+      season: ctx.season,
+      episode: ctx.episode,
+    })
+  } catch {
+    /* ignore */
+  }
+}
+
 async function resolveMeta({ autoStart = false } = {}) {
+  // Soft advance: keep the <video> mounted so native fullscreen can survive.
+  const soft = autoStart && playing.value
   loading.value = true
   error.value = null
-  if (!autoStart) playing.value = false
-  hasSubtitles.value = false
-  subtitleTracks.value = []
-  audioTracks.value = []
-  audioLangs.value = []
-  selectedAudioLang.value = 'en'
-  posterSrc.value = null
-  itemType.value = null
-  prevId.value = null
-  nextId.value = null
+  if (!soft) {
+    if (!autoStart) playing.value = false
+    stayFullscreen.value = false
+    hasSubtitles.value = false
+    subtitleTracks.value = []
+    audioTracks.value = []
+    audioLangs.value = []
+    selectedAudioLang.value = 'en'
+    posterSrc.value = null
+    itemType.value = null
+    prevId.value = null
+    nextId.value = null
+  }
 
   try {
     const item = await fetchItem(props.id)
@@ -144,6 +259,8 @@ async function resolveMeta({ autoStart = false } = {}) {
           src: subtitleUrl(props.id),
         },
       ]
+    } else {
+      subtitleTracks.value = []
     }
 
     audioTracks.value = Array.isArray(item.audioTracks) ? item.audioTracks : []
@@ -153,6 +270,17 @@ async function resolveMeta({ autoStart = false } = {}) {
     const preferred =
       audioTracks.value.find((t) => t.lang === 'en') || audioTracks.value[0]
     selectedAudioLang.value = preferred?.lang || 'en'
+
+    progressContext = {
+      id: item.id,
+      type: item.type,
+      title: item.title,
+      seriesId: item.seriesId || null,
+      seriesTitle: item.seriesTitle || null,
+      season: item.season ?? null,
+      episode: item.episode ?? null,
+    }
+    await loadResumePoint(item.id)
 
     if (item.type === 'episode') {
       const s = String(item.season).padStart(2, '0')
@@ -172,6 +300,7 @@ async function resolveMeta({ autoStart = false } = {}) {
     if (autoStart) {
       await nextTick()
       playing.value = true
+      await restoreFullscreenIfNeeded()
     }
   } catch (e) {
     error.value = e.message || 'Could not load playback info'
@@ -183,7 +312,31 @@ async function resolveMeta({ autoStart = false } = {}) {
   }
 }
 
-onMounted(() => resolveMeta({ autoStart: Boolean(readPlaylist()) }))
+let stopRemoteSeek = null
+
+function onVisibilityPersist() {
+  if (document.visibilityState === 'hidden') persistProgress({ force: true })
+}
+
+onMounted(() => {
+  resolveMeta({ autoStart: Boolean(readPlaylist()) })
+  stopRemoteSeek = enableRemoteSeek(() => {
+    const el = playerRef.value
+    if (!el || !playing.value) return null
+    return el
+  })
+  window.addEventListener('pagehide', onVisibilityPersist)
+  document.addEventListener('visibilitychange', onVisibilityPersist)
+})
+
+onUnmounted(() => {
+  persistProgress({ force: true })
+  if (stopRemoteSeek) stopRemoteSeek()
+  stopRemoteSeek = null
+  window.removeEventListener('pagehide', onVisibilityPersist)
+  document.removeEventListener('visibilitychange', onVisibilityPersist)
+})
+
 watch(
   () => props.id,
   () => resolveMeta({ autoStart: advancing.value || Boolean(readPlaylist()) })
@@ -261,8 +414,10 @@ function shiftQueueItem(index, delta) {
   refreshPlaylist()
 }
 
-function goEpisode(targetId) {
+async function goEpisode(targetId) {
   if (!targetId || advancing.value) return
+  await persistProgress({ force: true })
+  captureFullscreenIntent()
   jumpTo(targetId)
   refreshPlaylist()
   advancing.value = true
@@ -270,9 +425,11 @@ function goEpisode(targetId) {
 }
 
 /** Next: shuffle queue when shuffle is on, otherwise catalog order. */
-function goNext() {
+async function goNext() {
   if (advancing.value) return
   if (shuffleOn.value) {
+    await persistProgress({ force: true })
+    captureFullscreenIntent()
     const upcoming = consumeNext(props.id)
     refreshPlaylist()
     if (!upcoming) return
@@ -280,16 +437,35 @@ function goNext() {
     router.push({ name: 'watch', params: { id: upcoming } })
     return
   }
-  goEpisode(nextId.value)
+  await goEpisode(nextId.value)
 }
 
-function onEnded() {
+async function onEnded() {
+  await persistProgress({ completed: true, force: true })
   if (!autoplayNext.value || advancing.value) return
+  captureFullscreenIntent()
   const upcoming = consumeNext(props.id)
   refreshPlaylist()
   if (!upcoming) return
   advancing.value = true
   router.push({ name: 'watch', params: { id: upcoming } })
+}
+
+function onPlayerPlaying(event) {
+  applyResumeIfNeeded(event?.target || playerRef.value)
+  restoreFullscreenIfNeeded()
+}
+
+function onPlayerLoadedMetadata(event) {
+  applyResumeIfNeeded(event?.target || playerRef.value)
+}
+
+function onPlayerTimeUpdate() {
+  persistProgress()
+}
+
+function onPlayerPause() {
+  persistProgress({ force: true })
 }
 </script>
 
@@ -302,10 +478,10 @@ function onEnded() {
       ← Back
     </RouterLink>
 
-    <p v-if="loading" class="mb-6 text-sm text-zinc-500">Loading…</p>
-    <p v-else-if="error" class="mb-6 text-sm text-rose-400">{{ error }}</p>
+    <p v-if="loading && !playing" class="mb-6 text-sm text-zinc-500">Loading…</p>
+    <p v-else-if="error && !playing" class="mb-6 text-sm text-rose-400">{{ error }}</p>
 
-    <template v-else>
+    <template v-if="showPlayerShell">
       <p class="mb-3 text-xs font-medium uppercase tracking-[0.22em] text-rose-400">Now playing</p>
       <h1 class="mb-4 text-3xl font-semibold tracking-tight text-white sm:text-4xl">
         {{ title }}
@@ -503,7 +679,9 @@ function onEnded() {
 
             <video
               v-else
-              :key="`player-${selectedAudioLang}-${id}`"
+              ref="playerRef"
+              :key="`player-${selectedAudioLang}`"
+              data-lumen-player
               class="absolute inset-0 h-full w-full bg-black object-contain"
               :src="stream"
               controls
@@ -511,6 +689,10 @@ function onEnded() {
               playsinline
               crossorigin="anonymous"
               @ended="onEnded"
+              @playing="onPlayerPlaying"
+              @loadedmetadata="onPlayerLoadedMetadata"
+              @timeupdate="onPlayerTimeUpdate"
+              @pause="onPlayerPause"
             >
               <track
                 v-for="(track, i) in subtitleTracks"

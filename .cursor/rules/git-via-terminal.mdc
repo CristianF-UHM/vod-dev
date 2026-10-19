@@ -1,0 +1,14 @@
+---
+description: Agent commits and pushes must run in the real terminal so the user's git identity/credentials are used
+alwaysApply: true
+---
+
+# Git commits & pushes via terminal
+
+When the agent creates commits or pushes:
+
+- **Always** run `git` through the **Shell/terminal tool** (never Cursor’s hidden git UI, never a non-shell git helper).
+- Purpose: commits and pushes use **this machine’s git config and credentials** (`user.name`, `user.email`, credential helper, SSH/HTTPS auth) so authorship shows as the user’s, not an agent identity.
+- Do **not** set or override `GIT_AUTHOR_*`, `GIT_COMMITTER_*`, `user.name`, or `user.email` unless the user explicitly asks.
+- Still follow the repo’s commit protocol: status/diff/log first, stage only intended files, commit with a clear message, then `git status` to verify.
+- Push only when the user asks (or an existing user rule says to); also via terminal (`git push`).

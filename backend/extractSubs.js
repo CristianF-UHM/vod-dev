@@ -14,7 +14,12 @@ const fs = require('fs');
 const path = require('path');
 const { promisify } = require('util');
 const { refreshPathFromSystem } = require('./posters');
-const { overlapScore, normalizeStem, convertSrtFile } = require('./srtToVtt');
+const {
+  overlapScore,
+  normalizeStem,
+  convertSrtFile,
+  filterPreferredSubtitleTracks,
+} = require('./srtToVtt');
 
 const execFileAsync = promisify(execFile);
 
@@ -348,10 +353,10 @@ async function extractTextSubsFromMkv(mkvPath, opts = {}) {
   }
 
   const subStreams = streams.filter((s) => s.codec_type === 'subtitle');
-  const textStreams = subStreams.filter(isTextSubStream);
-  const imageCount = subStreams.length - textStreams.length;
+  const textStreamsAll = subStreams.filter(isTextSubStream);
+  const imageCount = subStreams.length - textStreamsAll.length;
 
-  if (textStreams.length === 0) {
+  if (textStreamsAll.length === 0) {
     return {
       extracted: [],
       skipped: subStreams.map((s) => ({
@@ -365,15 +370,49 @@ async function extractTextSubsFromMkv(mkvPath, opts = {}) {
     };
   }
 
+  // Keep EN/ES/JA only (sole unlabeled track → EN) — skip extracting the rest
+  const tagged = textStreamsAll.map((stream, i) => ({
+    lang: normalizeLang(stream.tags?.language),
+    title: stream.tags?.title ? String(stream.tags.title).trim() : null,
+    label: trackLabel(stream, i),
+    stream,
+    ord: i,
+  }));
+  const keptTagged = filterPreferredSubtitleTracks(tagged);
+  const streamsToExtract = keptTagged.map((t) => t.stream).filter(Boolean);
+
   const extracted = [];
   const skipped = [];
   const manifestTracks = [];
 
-  for (let i = 0; i < textStreams.length; i += 1) {
-    const stream = textStreams[i];
-    const lang = normalizeLang(stream.tags?.language);
-    const title = stream.tags?.title ? String(stream.tags.title).trim() : null;
-    const label = trackLabel(stream, i);
+  for (const stream of textStreamsAll) {
+    if (!streamsToExtract.includes(stream)) {
+      skipped.push({
+        reason: 'lang-filtered',
+        index: stream.index,
+        codec: stream.codec_name,
+        lang: normalizeLang(stream.tags?.language),
+        title: stream.tags?.title ? String(stream.tags.title).trim() : null,
+      });
+    }
+  }
+
+  if (streamsToExtract.length === 0) {
+    return {
+      extracted: [],
+      skipped,
+      imageOnly: imageCount > 0,
+    };
+  }
+
+  for (let i = 0; i < streamsToExtract.length; i += 1) {
+    const stream = streamsToExtract[i];
+    const kept = keptTagged[i] || {};
+    const lang = kept.lang || normalizeLang(stream.tags?.language);
+    const title =
+      kept.title ||
+      (stream.tags?.title ? String(stream.tags.title).trim() : null);
+    const label = kept.label || trackLabel(stream, i);
     const outPath = plannedVttPath(mkvPath, i);
 
     if (!force && fs.existsSync(outPath)) {

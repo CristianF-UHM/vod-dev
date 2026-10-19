@@ -39,6 +39,7 @@ const { generateAllPosters, ensurePoster } = require('./posters');
 const { createRemuxQueue, listMkvRecursive } = require('./remux');
 const { ensureSubtitlesForVideo, ensureSubtitlesInDir } = require('./extractSubs');
 const { createProgressStore } = require('./progress');
+const { flattenVtt } = require('./vttLayout');
 
 const PORT = 5000;
 const RESOURCES_DIR = path.join(__dirname, '..', 'resources');
@@ -365,7 +366,14 @@ function sendSubtitle(req, res) {
 
   res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache');
-  fs.createReadStream(filePath).pipe(res);
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8');
+    // Karaoke/sign ASS dumps stack dozens of one-syllable cues; flatten for <track>.
+    res.send(flattenVtt(raw));
+  } catch (err) {
+    console.warn('subtitle flatten failed, streaming raw:', err.message || err);
+    fs.createReadStream(filePath).pipe(res);
+  }
 }
 
 app.get('/subtitles/:id', sendSubtitle);
@@ -462,6 +470,14 @@ app.get('/meta', (_req, res) => {
 // ---------------------------------------------------------------------------
 // 6. Listen ASAP (background boot continues after bind)
 // ---------------------------------------------------------------------------
+
+process.on('exit', () => {
+  try {
+    progressStore.flushSync();
+  } catch {
+    /* ignore */
+  }
+});
 
 bootReady
   .catch((err) => {

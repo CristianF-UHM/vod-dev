@@ -96,6 +96,43 @@ function progressRatio(ep) {
   return Math.min(1, p.position / p.duration)
 }
 
+function isWatched(ep) {
+  return Boolean(episodeProgress.value[ep.id]?.completed)
+}
+
+function isInProgress(ep) {
+  return progressRatio(ep) != null
+}
+
+/** Row tint: sky = new, amber = in progress, rose = watched. */
+function episodeRowClass(ep) {
+  if (isWatched(ep)) {
+    return 'border-l-2 border-l-rose-500/70 bg-rose-500/[0.07] hover:bg-rose-500/15'
+  }
+  if (isInProgress(ep)) {
+    return 'border-l-2 border-l-amber-400/80 bg-amber-500/[0.12] hover:bg-amber-500/20'
+  }
+  return 'border-l-2 border-l-sky-500/60 bg-sky-500/[0.06] hover:bg-sky-500/12'
+}
+
+function episodeCodeClass(ep) {
+  if (isWatched(ep)) return 'text-rose-300/90'
+  if (isInProgress(ep)) return 'text-amber-300'
+  return 'text-sky-300/90'
+}
+
+function episodeActionLabel(ep) {
+  if (isWatched(ep)) return 'Rewatch →'
+  if (isInProgress(ep)) return 'Continue →'
+  return 'Play →'
+}
+
+function episodeActionClass(ep) {
+  if (isWatched(ep)) return 'text-rose-400/70'
+  if (isInProgress(ep)) return 'text-amber-300/90'
+  return 'text-sky-400/70'
+}
+
 function goWatch(episodeId) {
   router.push({ name: 'watch', params: { id: episodeId } })
 }
@@ -236,33 +273,48 @@ function playEpisode(ep) {
         <li v-for="ep in episodes" :key="ep.id">
           <button
             type="button"
-            class="relative flex w-full items-center gap-4 px-4 py-3 text-left transition hover:bg-white/5"
+            class="relative flex w-full items-center gap-4 px-4 py-3 text-left transition"
+            :class="episodeRowClass(ep)"
             @click="playEpisode(ep)"
           >
             <img
               :src="ep.posterUrl"
               :alt="ep.title"
               class="h-14 w-24 shrink-0 rounded-md object-cover bg-zinc-800"
+              :class="isWatched(ep) ? 'opacity-55 saturate-50' : ''"
               loading="lazy"
             />
             <div class="min-w-0 flex-1">
-              <p class="text-xs font-medium uppercase tracking-wider text-rose-400/80">
-                {{ episodeLabel(ep) }}
+              <p class="flex flex-wrap items-center gap-2 text-xs font-medium uppercase tracking-wider">
+                <span :class="episodeCodeClass(ep)">
+                  {{ episodeLabel(ep) }}
+                </span>
                 <span
-                  v-if="episodeProgress[ep.id]?.completed"
-                  class="ml-2 font-normal normal-case tracking-normal text-zinc-600"
+                  v-if="isWatched(ep)"
+                  class="rounded border border-rose-500/45 bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold normal-case tracking-wider text-rose-200"
                 >
                   Watched
                 </span>
+                <span
+                  v-else-if="isInProgress(ep)"
+                  class="rounded border border-amber-400/50 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold normal-case tracking-wider text-amber-200"
+                >
+                  In progress
+                </span>
               </p>
-              <p class="truncate text-sm font-medium text-white">{{ ep.title }}</p>
+              <p
+                class="truncate text-sm font-medium"
+                :class="isWatched(ep) ? 'text-zinc-400' : 'text-white'"
+              >
+                {{ ep.title }}
+              </p>
               <div
-                v-if="progressRatio(ep) != null"
-                class="mt-2 h-1 max-w-[12rem] overflow-hidden rounded-full bg-zinc-800"
+                v-if="isInProgress(ep)"
+                class="mt-2 h-1.5 max-w-[12rem] overflow-hidden rounded-full bg-zinc-800"
                 aria-hidden="true"
               >
                 <div
-                  class="h-full rounded-full bg-rose-500"
+                  class="h-full rounded-full bg-amber-400"
                   :style="{ width: `${Math.round(progressRatio(ep) * 100)}%` }"
                 />
               </div>
@@ -271,7 +323,12 @@ function playEpisode(ep) {
               :cc="Boolean(ep.hasSubtitles)"
               :audio-langs="ep.audioLangs || []"
             />
-            <span class="hidden text-xs text-zinc-500 sm:inline">Play →</span>
+            <span
+              class="hidden text-xs font-medium sm:inline"
+              :class="episodeActionClass(ep)"
+            >
+              {{ episodeActionLabel(ep) }}
+            </span>
           </button>
         </li>
       </ul>

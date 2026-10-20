@@ -1,6 +1,7 @@
 <script setup>
-import { onMounted, ref } from 'vue'
-import { fetchMovie } from '../api'
+import { computed, onMounted, ref } from 'vue'
+import { fetchMovie, fetchProgressItem } from '../api'
+import MediaBadges from '../components/MediaBadges.vue'
 
 const props = defineProps({
   id: { type: String, required: true },
@@ -9,10 +10,31 @@ const props = defineProps({
 const loading = ref(true)
 const error = ref(null)
 const movie = ref(null)
+/** @type {import('vue').Ref<null | { position: number, duration: number, completed?: boolean }>} */
+const progress = ref(null)
+
+const canContinue = computed(() => {
+  const p = progress.value
+  if (!p || p.completed) return false
+  return (p.position || 0) >= 5 && (p.duration || 0) > 0
+})
+
+const continueLabel = computed(() => {
+  const p = progress.value
+  if (!p?.duration) return 'Continue'
+  const left = Math.max(0, Math.round(p.duration - p.position))
+  if (left < 60) return `Continue · ${left}s left`
+  return `Continue · ${Math.round(left / 60)} min left`
+})
 
 onMounted(async () => {
   try {
     movie.value = await fetchMovie(props.id)
+    try {
+      progress.value = await fetchProgressItem(props.id)
+    } catch {
+      progress.value = null
+    }
   } catch (e) {
     error.value = e.message || 'Movie not found'
   } finally {
@@ -50,20 +72,48 @@ onMounted(async () => {
           {{ movie.title }}
         </h1>
         <p v-if="movie.year" class="mt-2 text-sm text-zinc-400">{{ movie.year }}</p>
-        <p class="mt-4 max-w-xl text-sm leading-6 text-zinc-400">
-          Local file ·
-          <template v-if="movie.hasSubtitles">WebVTT captions available</template>
-          <template v-else>no captions matched</template>
+        <p class="mt-4 flex flex-wrap items-center gap-2 text-sm leading-6 text-zinc-400">
+          <span>Local file</span>
+          <MediaBadges
+            :cc="Boolean(movie.hasSubtitles)"
+            :audio-langs="movie.audioLangs || []"
+          />
+          <span v-if="!movie.hasSubtitles" class="text-zinc-500">
+            — drop an .srt beside the file if needed
+          </span>
         </p>
-        <RouterLink
-          :to="{ name: 'watch', params: { id: movie.id } }"
-          class="mt-8 inline-flex items-center gap-2 rounded-lg bg-rose-600 px-5 py-2.5 text-sm font-medium text-white transition hover:bg-rose-500"
-        >
-          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <path d="M8 5.14v13.72L19 12 8 5.14z" />
-          </svg>
-          Play
-        </RouterLink>
+        <div class="mt-8 flex flex-wrap gap-3">
+          <RouterLink
+            v-if="canContinue"
+            :to="{ name: 'watch', params: { id: movie.id } }"
+            class="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-5 py-2.5 text-sm font-medium text-white transition hover:bg-rose-500"
+          >
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M8 5.14v13.72L19 12 8 5.14z" />
+            </svg>
+            {{ continueLabel }}
+          </RouterLink>
+          <RouterLink
+            :to="{ name: 'watch', params: { id: movie.id } }"
+            class="inline-flex items-center gap-2 rounded-lg border px-5 py-2.5 text-sm font-medium transition"
+            :class="
+              canContinue
+                ? 'border-white/15 bg-zinc-900 text-zinc-200 hover:border-white/30 hover:text-white'
+                : 'border-transparent bg-rose-600 text-white hover:bg-rose-500'
+            "
+          >
+            <svg
+              v-if="!canContinue"
+              class="h-4 w-4"
+              viewBox="0 0 24 24"
+              fill="currentColor"
+              aria-hidden="true"
+            >
+              <path d="M8 5.14v13.72L19 12 8 5.14z" />
+            </svg>
+            {{ canContinue ? 'Play from start' : 'Play' }}
+          </RouterLink>
+        </div>
       </div>
     </div>
   </div>

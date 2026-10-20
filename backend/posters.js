@@ -237,5 +237,6 @@ module.exports = {
   generateAllPosters,
   ensurePoster,
   writeTitleCard,
+  refreshPathFromSystem,
   FRAME_FRACTION,
 };

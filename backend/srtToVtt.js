@@ -138,34 +138,240 @@ function convertAllSrtInDir(dir) {
 // 4. Resolve subtitle for a video
 // ---------------------------------------------------------------------------
 
+const LANG_FROM_SUFFIX = {
+  en: 'en',
+  eng: 'en',
+  english: 'en',
+  ja: 'ja',
+  jp: 'ja',
+  jpn: 'ja',
+  japanese: 'ja',
+  es: 'es',
+  spa: 'es',
+  spanish: 'es',
+  fr: 'fr',
+  fre: 'fr',
+  fra: 'fr',
+  french: 'fr',
+  de: 'de',
+  ger: 'de',
+  deu: 'de',
+  german: 'de',
+  ko: 'ko',
+  kor: 'ko',
+  korean: 'ko',
+  zh: 'zh',
+  chi: 'zh',
+  zho: 'zh',
+  chinese: 'zh',
+  und: null,
+};
+
+const LANG_LABELS = {
+  en: 'English',
+  ja: 'Japanese',
+  es: 'Spanish',
+  fr: 'French',
+  de: 'German',
+  ko: 'Korean',
+  zh: 'Chinese',
+};
+
 /**
- * Pick the best .vtt for videoPath.
- * Always requires title-overlap >= 0.5 so a lone .vtt in a shared folder
- * is not attached to unrelated videos.
+ * Parse language from names like Show.S01E01.en.vtt or Show.eng.vtt.
+ */
+function parseSubtitleLang(vttPath, videoBase) {
+  const base = path.basename(vttPath, path.extname(vttPath));
+  const vb = String(videoBase || '').toLowerCase();
+  let rest = base;
+  if (vb && base.toLowerCase().startsWith(vb)) {
+    rest = base.slice(vb.length).replace(/^[._\-\s]+/, '');
+  }
+  const track = rest.match(/^track(\d+)$/i);
+  if (track) return { lang: null, label: `Track ${Number(track[1]) + 1}` };
+
+  const token = rest.split(/[._\-\s]/)[0]?.toLowerCase();
+  if (token && LANG_FROM_SUFFIX[token] !== undefined) {
+    const lang = LANG_FROM_SUFFIX[token];
+    return {
+      lang,
+      label: (lang && LANG_LABELS[lang]) || token.toUpperCase(),
+    };
+  }
+  if (!rest) {
+    return { lang: 'en', label: 'English' };
+  }
+  return { lang: null, label: 'Subtitles' };
+}
+
+/**
+ * Pick the best .vtt for videoPath (English / Dialogue preferred via sort).
  */
 function resolveSubtitleForVideo(dir, videoPath) {
-  if (!videoPath || !fs.existsSync(dir)) return null;
+  const all = resolveAllSubtitlesForVideo(dir, videoPath);
+  return all[0]?.path || null;
+}
 
-  const vtts = fs
-    .readdirSync(dir)
-    .filter((name) => path.extname(name).toLowerCase() === '.vtt')
-    .map((name) => path.join(dir, name));
+function subtitleDefaultRank(track) {
+  const title = String(track.title || track.label || '').toLowerCase();
+  const isEn = track.lang === 'en' || /english|\beng\b/.test(title);
+  if (isEn && /dialogue/.test(title)) return 0;
+  if (isEn && !/signs|songs|forced/.test(title)) return 1;
+  if (isEn) return 2;
+  if (track.lang === 'es' || /spanish|espa/.test(title)) return 3;
+  if (track.lang === 'ja' || /japanese|jpn/.test(title)) return 4;
+  return 5;
+}
 
-  if (vtts.length === 0) return null;
+/** Only EN / ES / JA for the player. Unlabeled sole track → English. */
+const KEEP_SUB_LANGS = new Set(['en', 'es', 'ja']);
 
-  const videoStem = normalizeStem(videoPath);
-  let best = null;
-  let bestScore = 0;
+function normalizeKeepLang(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const code = raw.trim().toLowerCase().replace(/[^a-z]/g, '');
+  if (!code || code === 'und') return null;
+  if (code === 'eng' || code.startsWith('en')) return 'en';
+  if (code === 'jpn' || code === 'jp' || code.startsWith('ja')) return 'ja';
+  if (code === 'spa' || code === 'es' || code.startsWith('es')) return 'es';
+  if (code.length >= 2) return code.slice(0, 2);
+  return code;
+}
 
-  for (const vttPath of vtts) {
-    const score = overlapScore(videoStem, normalizeStem(vttPath));
-    if (score > bestScore) {
-      bestScore = score;
-      best = vttPath;
+/**
+ * @param {{ lang?: string|null, title?: string|null, label?: string|null }[]} tracks
+ */
+function filterPreferredSubtitleTracks(tracks) {
+  if (!Array.isArray(tracks) || tracks.length === 0) return [];
+
+  const classified = tracks.map((t) => {
+    const blob = `${t.title || ''} ${t.label || ''}`.toLowerCase();
+    let lang = normalizeKeepLang(t.lang);
+    if (!lang) {
+      if (/english|\beng\b|ingles/.test(blob)) lang = 'en';
+      else if (/spanish|espa[nñ]ol|\besp\b|castellano/.test(blob)) lang = 'es';
+      else if (/japanese|\bjpn\b|\bjap\b/.test(blob)) lang = 'ja';
+    }
+
+    if (lang && KEEP_SUB_LANGS.has(lang)) {
+      return { ...t, lang, _keep: 'yes' };
+    }
+    if (
+      /french|fran[cç]ais|german|deutsch|korean|chinese|mandarin|russian|italian|portuguese|arabic|dutch|polish|swedish|turkish|thai|vietnamese|hindi/.test(
+        blob
+      )
+    ) {
+      return { ...t, _keep: 'no' };
+    }
+    if (lang && !KEEP_SUB_LANGS.has(lang)) {
+      return { ...t, _keep: 'no' };
+    }
+    return { ...t, _keep: 'unknown' };
+  });
+
+  const yes = classified.filter((t) => t._keep === 'yes');
+  const unknown = classified.filter((t) => t._keep === 'unknown');
+
+  let kept;
+  if (yes.length > 0) {
+    kept = yes;
+  } else if (unknown.length === 1) {
+    // Sole unlabeled track → English
+    kept = unknown.map((t) => ({
+      ...t,
+      lang: t.lang || 'en',
+      label: t.label && t.label !== 'Subtitles' ? t.label : 'English',
+    }));
+  } else if (tracks.length === 1 && unknown.length === 1) {
+    kept = unknown.map((t) => ({
+      ...t,
+      lang: 'en',
+      label: t.label && t.label !== 'Subtitles' ? t.label : 'English',
+    }));
+  } else {
+    kept = [];
+  }
+
+  return kept.map(({ _keep, ...rest }) => rest);
+}
+
+/**
+ * Prefer `.subs.json` manifest (preserves MKV titles). Fall back to loose .vtt scan.
+ * @returns {{ path: string, lang: string|null, label: string, title?: string|null }[]}
+ */
+function resolveAllSubtitlesForVideo(dir, videoPath) {
+  if (!videoPath || !fs.existsSync(dir)) return [];
+
+  const rawBase = path.basename(videoPath, path.extname(videoPath));
+  // strip .en / .ja so lang MP4s share the same manifest as the MKV
+  const videoBase = rawBase.replace(
+    /\.(en|eng|ja|jpn|jp|es|spa|fr|de|ko|zh)$/i,
+    ''
+  );
+  const manifestCandidates = [
+    path.join(dir, `${videoBase}.subs.json`),
+    path.join(dir, `${rawBase}.subs.json`),
+  ];
+  // MP4/MKV share stem — also try the other extension's manifest name (same stem)
+  for (const candidate of manifestCandidates) {
+    if (!fs.existsSync(candidate)) continue;
+    try {
+      const data = JSON.parse(fs.readFileSync(candidate, 'utf8'));
+      if (!Array.isArray(data.tracks) || data.tracks.length === 0) continue;
+      const fromManifest = [];
+      for (const t of data.tracks) {
+        const full = path.join(dir, t.file);
+        if (!fs.existsSync(full)) continue;
+        fromManifest.push({
+          path: full,
+          lang: t.lang || null,
+          title: t.title || null,
+          label: t.label || t.title || 'Subtitles',
+          score: 1,
+        });
+      }
+      if (fromManifest.length > 0) {
+        const filtered = filterPreferredSubtitleTracks(fromManifest);
+        filtered.sort((a, b) => subtitleDefaultRank(a) - subtitleDefaultRank(b));
+        return filtered;
+      }
+    } catch {
+      /* fall through to loose scan */
     }
   }
 
-  return bestScore >= 0.5 ? best : null;
+  const videoStem = normalizeStem(videoPath);
+  const videoBaseLower = videoBase.toLowerCase();
+
+  const matched = [];
+  for (const name of fs.readdirSync(dir)) {
+    if (path.extname(name).toLowerCase() !== '.vtt') continue;
+    // Skip extract artifacts when a better path will be used; still include .subN
+    const full = path.join(dir, name);
+    const base = path.basename(name, path.extname(name));
+    const baseLower = base.toLowerCase();
+
+    const stemHit =
+      baseLower === videoBaseLower || baseLower.startsWith(`${videoBaseLower}.`);
+    const score = overlapScore(videoStem, normalizeStem(full));
+    if (!stemHit && score < 0.5) continue;
+
+    const { lang, label } = parseSubtitleLang(full, videoBase);
+    matched.push({ path: full, lang, label, title: null, score: stemHit ? 1 : score });
+  }
+
+  matched.sort((a, b) => {
+    const rank = subtitleDefaultRank(a) - subtitleDefaultRank(b);
+    if (rank !== 0) return rank;
+    return b.score - a.score;
+  });
+
+  const seen = new Set();
+  const unique = matched.filter((m) => {
+    if (seen.has(m.path)) return false;
+    seen.add(m.path);
+    return true;
+  });
+  return filterPreferredSubtitleTracks(unique);
 }
 
 // ---------------------------------------------------------------------------
@@ -174,8 +380,12 @@ function resolveSubtitleForVideo(dir, videoPath) {
 
 module.exports = {
   srtToVtt,
+  convertSrtFile,
   convertAllSrtInDir,
   resolveSubtitleForVideo,
+  resolveAllSubtitlesForVideo,
+  filterPreferredSubtitleTracks,
+  parseSubtitleLang,
   normalizeStem,
   overlapScore,
 };

@@ -4,7 +4,7 @@
  * Read top → bottom (same order the process runs):
  *   1. Imports & config
  *   2. Helpers (MIME + range stream)
- *   3. Boot hooks (organize → SRT→VTT → catalog → posters)
+ *   3. Boot hooks (organize → SRT→VTT → extract MKV text subs → catalog → remux → posters)
  *   4. Middleware (CORS)
  *   5. Routes (/library, /video/:id, /subtitles/:id, /poster/:id, /meta shim)
  *   6. Listen
@@ -28,13 +28,24 @@ const {
   publicPlayable,
   getPlayable,
   getPosterTarget,
+  applyRemuxToCatalog,
+  attachSubtitles,
+  attachAudioTracks,
+  itemHasSubtitles,
+  resolvePlayablePath,
   isPathInside,
 } = require('./library');
-const { generateAllPosters } = require('./posters');
+const { generateAllPosters, ensurePoster } = require('./posters');
+const { createRemuxQueue, listMkvRecursive } = require('./remux');
+const { ensureSubtitlesForVideo, ensureSubtitlesInDir } = require('./extractSubs');
+const { createProgressStore } = require('./progress');
+const { flattenVtt } = require('./vttLayout');
 
 const PORT = 5000;
 const RESOURCES_DIR = path.join(__dirname, '..', 'resources');
 const POSTER_CACHE_DIR = path.join(RESOURCES_DIR, '.cache', 'posters');
+const PROGRESS_FILE = path.join(RESOURCES_DIR, '.cache', 'progress.json');
+const progressStore = createProgressStore(PROGRESS_FILE);
 
 /** Extension → Content-Type for /video responses. */
 const CONTENT_TYPES = {
@@ -101,40 +112,141 @@ function streamVideo(filePath, req, res) {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Boot hooks — run once before we accept HTTP traffic
+// 3. Boot hooks — listen ASAP; heavy work (subs / remux / posters) in background
 // ---------------------------------------------------------------------------
-// Order matters: organize loose files first, then derive VTT/posters, then catalog.
+// Vite proxies to :5000 as soon as the FE is up. If we block listen on subtitle
+// extract + remux planning, every refresh shows ECONNREFUSED. So: organize →
+// SRT→VTT → catalog → listen, then continue boot in the background.
 
-const organized = organizeMedia(RESOURCES_DIR);
-for (const item of organized.moved) {
-  const subNote = item.subtitles.length ? ` (+ ${item.subtitles.join(', ')})` : '';
-  console.log(`Organized (${item.type}): ${item.from} → ${item.to}${subNote}`);
-}
-for (const item of organized.skipped) {
-  console.log(`Organize skipped: ${item.file} (${item.reason})`);
-}
+/** @type {ReturnType<typeof buildCatalog>} */
+let catalog = { movies: [], series: [], byId: new Map(), resourcesDir: RESOURCES_DIR, lastUpdated: 0 };
 
-const { converted, skipped } = convertAllSrtInDir(RESOURCES_DIR);
-for (const file of converted) {
-  console.log(`Converted SRT → VTT: ${path.relative(RESOURCES_DIR, file)}`);
-}
-for (const file of skipped) {
-  console.log(`VTT up to date: ${path.relative(RESOURCES_DIR, file)}`);
-}
+/** @type {ReturnType<typeof createRemuxQueue>} */
+let remuxQueue = createRemuxQueue({ concurrency: 2 });
 
-const catalog = buildCatalog(RESOURCES_DIR);
+/** True while background extract / remux enqueue / posters are still settling. */
+let backgroundBoot = true;
 
-// Posters are async; we kick them off and await before listen (see bottom).
-const postersReady = generateAllPosters(catalog, POSTER_CACHE_DIR).then(({ generated, skipped: posterSkipped }) => {
-  for (const p of generated) {
-    const pct = p.fraction != null ? ` @ ${Math.round(p.fraction * 100)}%` : '';
-    console.log(`Poster (${p.source})${pct}: ${p.id}`);
+async function onRemuxFileReady({ mkvPath, mp4Path, outputs }) {
+  const primary =
+    mp4Path ||
+    outputs?.find((o) => o.lang === 'en')?.mp4Path ||
+    outputs?.[0]?.mp4Path;
+
+  try {
+    const subResult = await ensureSubtitlesForVideo(primary || mkvPath);
+    if (subResult.imageOnly) {
+      console.log(
+        `Subs image-only after remux (need SRT): ${path.relative(RESOURCES_DIR, mkvPath)}`
+      );
+    }
+  } catch (err) {
+    console.warn(`Subs ladder after remux failed: ${err.message || err}`);
   }
-  for (const p of posterSkipped) {
-    console.log(`Poster cached (${p.source}): ${p.id}`);
+
+  const updated = applyRemuxToCatalog(catalog, { mkvPath, mp4Path: primary, outputs });
+  if (updated) {
+    const attached = attachSubtitles(updated.videoPath);
+    updated.subtitlePath = attached.subtitlePath;
+    updated.subtitles = attached.subtitles;
+    updated.audioTracks = attachAudioTracks(updated.videoPath);
+    const langs = (outputs || [])
+      .map((o) => o.lang || 'default')
+      .join('+');
+    console.log(
+      `Remux ready: ${path.relative(RESOURCES_DIR, mkvPath)} → [${langs}] id ${updated.id}` +
+        (itemHasSubtitles(updated) ? ' · CC' : ' · no CC')
+    );
+    try {
+      await ensurePoster(updated, POSTER_CACHE_DIR);
+    } catch (err) {
+      console.warn(`Poster after remux failed (${updated.id}): ${err.message || err}`);
+    }
+  } else {
+    console.log(
+      `Remux ready (not in catalog yet): ${path.relative(RESOURCES_DIR, primary || mkvPath)}`
+    );
   }
-  return { generated, skipped: posterSkipped };
-});
+}
+
+/** Fast path so :5000 accepts connections before long FFmpeg work. */
+const bootReady = (async () => {
+  const organized = organizeMedia(RESOURCES_DIR);
+  for (const item of organized.moved) {
+    const subNote = item.subtitles.length ? ` (+ ${item.subtitles.join(', ')})` : '';
+    const mergeNote = item.mergedInto ? ` [merged → ${item.mergedInto}]` : '';
+    console.log(`Organized (${item.type}): ${item.from} → ${item.to}${subNote}${mergeNote}`);
+  }
+  for (const item of organized.skipped) {
+    console.log(`Organize skipped: ${item.file} (${item.reason})`);
+  }
+
+  const { converted, skipped } = convertAllSrtInDir(RESOURCES_DIR);
+  for (const file of converted) {
+    console.log(`Converted SRT → VTT: ${path.relative(RESOURCES_DIR, file)}`);
+  }
+  for (const file of skipped) {
+    console.log(`VTT up to date: ${path.relative(RESOURCES_DIR, file)}`);
+  }
+
+  catalog = buildCatalog(RESOURCES_DIR);
+
+  remuxQueue = createRemuxQueue({
+    concurrency: 2,
+    onFileReady: onRemuxFileReady,
+    onError: ({ mkvPath, phase, error }) => {
+      console.warn(
+        `Remux ${phase} failed: ${path.relative(RESOURCES_DIR, mkvPath)} — ${error.message || error}`
+      );
+    },
+  });
+})();
+
+/** Runs after listen — does not block Vite proxy. */
+async function runBackgroundBoot() {
+  try {
+    const subSummary = await ensureSubtitlesInDir(RESOURCES_DIR, { concurrency: 2 });
+    console.log(
+      `Subs ladder: checked ${subSummary.checked}, extracted ${subSummary.extractedFiles} file(s), ` +
+        `image-only ${subSummary.imageOnly}, none ${subSummary.none}`
+    );
+    // Refresh CC / audio badges now that sidecars exist
+    catalog = buildCatalog(RESOURCES_DIR);
+  } catch (err) {
+    console.warn(`Subs ladder warning: ${err.message || err}`);
+  }
+
+  try {
+    const remuxEnqueued = await remuxQueue.enqueueMissingMp4s(RESOURCES_DIR, listMkvRecursive);
+    if (remuxEnqueued > 0) {
+      console.log(
+        `Remux queue: ${remuxEnqueued} MKV(s) pending → per-language MP4(s) (keeping originals)`
+      );
+    }
+  } catch (err) {
+    console.warn(`Remux enqueue warning: ${err.message || err}`);
+  }
+
+  try {
+    const { generated, skipped: posterSkipped } = await generateAllPosters(
+      catalog,
+      POSTER_CACHE_DIR
+    );
+    for (const p of generated) {
+      const pct = p.fraction != null ? ` @ ${Math.round(p.fraction * 100)}%` : '';
+      console.log(`Poster (${p.source})${pct}: ${p.id}`);
+    }
+    for (const p of posterSkipped) {
+      console.log(`Poster cached (${p.source}): ${p.id}`);
+    }
+  } catch (err) {
+    console.warn('Poster generation warning:', err.message || err);
+  } finally {
+    backgroundBoot = false;
+    catalog.lastUpdated = Date.now();
+    console.log('Background boot finished (subs / remux queue / posters).');
+  }
+}
 
 // ---------------------------------------------------------------------------
 // 4. App + middleware
@@ -148,6 +260,7 @@ app.use(
     exposedHeaders: ['Content-Range', 'Accept-Ranges', 'Content-Length'],
   })
 );
+app.use(express.json({ limit: '64kb' }));
 
 // ---------------------------------------------------------------------------
 // 5. Routes
@@ -158,6 +271,22 @@ app.use(
  */
 app.get('/library', (_req, res) => {
   res.json(libraryIndex(catalog));
+});
+
+/**
+ * GET /library/status — remux queue + catalog freshness (for UI polling).
+ */
+app.get('/library/status', (_req, res) => {
+  const queue = remuxQueue.status();
+  res.json({
+    scanning: backgroundBoot,
+    queue,
+    lastUpdated: Math.max(catalog.lastUpdated || 0, queue.lastUpdated || 0),
+    counts: {
+      movies: catalog.movies.length,
+      series: catalog.series.length,
+    },
+  });
 });
 
 /**
@@ -195,23 +324,41 @@ app.get('/library/items/:id', (req, res) => {
 
 /**
  * GET /video/:id — progressive download with HTTP Range support.
+ * Optional ?audio=en|ja selects a per-language MP4 copy.
  */
 app.get('/video/:id', (req, res) => {
   const item = getPlayable(catalog, req.params.id);
-  if (!item || !assertUnderResources(item.videoPath)) {
+  const filePath = resolvePlayablePath(item, req.query.audio);
+  if (!item || !assertUnderResources(filePath)) {
     return res.status(404).json({
       error: 'No video found for that id. Check /library for available items.',
     });
   }
-  streamVideo(item.videoPath, req, res);
+  streamVideo(filePath, req, res);
 });
 
 /**
- * GET /subtitles/:id — WebVTT captions for a playable item.
+ * GET /subtitles/:id — default WebVTT (English preferred).
+ * GET /subtitles/:id/:track — track by index from item.subtitles[].
  */
-app.get('/subtitles/:id', (req, res) => {
+function resolveSubtitleFile(item, trackParam) {
+  if (!item) return null;
+  const tracks = Array.isArray(item.subtitles) ? item.subtitles : [];
+  if (trackParam != null && trackParam !== '') {
+    const idx = Number.parseInt(String(trackParam), 10);
+    if (!Number.isNaN(idx)) {
+      const hit = tracks.find((t) => t.index === idx) || tracks[idx];
+      if (hit?.path) return hit.path;
+    }
+  }
+  if (item.subtitlePath) return item.subtitlePath;
+  return tracks[0]?.path || null;
+}
+
+function sendSubtitle(req, res) {
   const item = getPlayable(catalog, req.params.id);
-  if (!item || !item.subtitlePath || !assertUnderResources(item.subtitlePath)) {
+  const filePath = resolveSubtitleFile(item, req.params.track);
+  if (!item || !assertUnderResources(filePath)) {
     return res.status(404).json({
       error: 'No matching .vtt subtitle for that item.',
     });
@@ -219,8 +366,18 @@ app.get('/subtitles/:id', (req, res) => {
 
   res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache');
-  fs.createReadStream(item.subtitlePath).pipe(res);
-});
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8');
+    // Karaoke/sign ASS dumps stack dozens of one-syllable cues; flatten for <track>.
+    res.send(flattenVtt(raw));
+  } catch (err) {
+    console.warn('subtitle flatten failed, streaming raw:', err.message || err);
+    fs.createReadStream(filePath).pipe(res);
+  }
+}
+
+app.get('/subtitles/:id', sendSubtitle);
+app.get('/subtitles/:id/:track', sendSubtitle);
 
 /**
  * GET /poster/:id — cached JPEG frame or SVG title card.
@@ -236,6 +393,49 @@ app.get('/poster/:id', (req, res) => {
   // Short cache — poster URLs also include ?v=mtime so svg→jpg swaps bust immediately.
   res.setHeader('Cache-Control', 'public, max-age=60, must-revalidate');
   fs.createReadStream(item.posterPath).pipe(res);
+});
+
+/**
+ * GET /progress — snapshot + Continue Watching rows.
+ * GET /progress/:id — one item.
+ * PUT /progress/:id — upsert { position, duration, ... }.
+ * DELETE /progress/:id — clear one item.
+ */
+app.get('/progress', (_req, res) => {
+  const snap = progressStore.snapshot();
+  res.json({
+    ...snap,
+    continueWatching: progressStore.listContinue(catalog),
+  });
+});
+
+app.get('/progress/series/:seriesId', (req, res) => {
+  const seriesId = req.params.seriesId;
+  const cursor = progressStore.getSeries(seriesId);
+  const episodes = progressStore.seriesEpisodeProgress(seriesId);
+  const cont = progressStore
+    .listContinue(catalog, { limit: 50 })
+    .find((row) => row.seriesId === seriesId);
+  res.json({ seriesId, cursor, episodes, continue: cont || null });
+});
+
+app.get('/progress/:id', (req, res) => {
+  const entry = progressStore.get(req.params.id);
+  if (!entry) return res.status(404).json({ error: 'No progress for that id.' });
+  res.json(entry);
+});
+
+app.put('/progress/:id', (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const entry = progressStore.upsert(req.params.id, body);
+  if (!entry) return res.status(400).json({ error: 'Nothing to save.' });
+  res.json(entry);
+});
+
+app.delete('/progress/:id', (req, res) => {
+  const ok = progressStore.remove(req.params.id);
+  if (!ok) return res.status(404).json({ error: 'No progress for that id.' });
+  res.json({ ok: true });
 });
 
 /**
@@ -268,12 +468,20 @@ app.get('/meta', (_req, res) => {
 });
 
 // ---------------------------------------------------------------------------
-// 6. Listen (after posters settle so /poster is ready on first request)
+// 6. Listen ASAP (background boot continues after bind)
 // ---------------------------------------------------------------------------
 
-postersReady
+process.on('exit', () => {
+  try {
+    progressStore.flushSync();
+  } catch {
+    /* ignore */
+  }
+});
+
+bootReady
   .catch((err) => {
-    console.warn('Poster generation warning:', err.message || err);
+    console.warn('Boot warning:', err.message || err);
   })
   .finally(() => {
     app.listen(PORT, () => {
@@ -285,5 +493,10 @@ postersReady
           'Warning: empty library. Add files under resources/Movies or resources/TV (see README).'
         );
       }
+      console.log('Continuing subs / remux / posters in background…');
+      runBackgroundBoot().catch((err) => {
+        backgroundBoot = false;
+        console.warn('Background boot failed:', err.message || err);
+      });
     });
   });

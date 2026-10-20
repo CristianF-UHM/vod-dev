@@ -137,6 +137,30 @@ function parseEpisodeCodes(stem) {
   return null;
 }
 
+/** Franchise movie sitting with a show ("… Movie 01 …"), not a numbered episode. */
+function looksLikeShowMovie(stem) {
+  return /\bmovies?\b/i.test(String(stem || ''));
+}
+
+function movieNumberFromStem(stem) {
+  const m = String(stem || '').match(/\bmovies?\s*0*(\d{1,3})\b/i);
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * "Jujutsu Kaisen Movie 01 Jujutsu Kaisen 0" → "Jujutsu Kaisen 0".
+ * Drops one leading show title and the Movie NN marker; keeps the rest.
+ */
+function parseShowMovieTitle(stem, showTitle) {
+  let text = stripReleaseNoise(stem);
+  const show = stripReleaseNoise(showTitle);
+  if (show) {
+    text = text.replace(new RegExp(`^${escapeRegExp(show)}\\s*`, 'i'), '').trim();
+  }
+  text = text.replace(/\bmovies?\s*0*\d{1,3}\b/i, ' ').replace(/\s+/g, ' ').trim();
+  return toDisplayTitle(text) || 'Movie';
+}
+
 /** Episode display title from "Show - S01E01 - Pilot" style names. */
 function parseEpisodeTitle(stem, showTitle) {
   const afterCodes = stem
@@ -178,6 +202,10 @@ function classifyShowChildFolder(name) {
     return { kind: 'specials', seasonNum: 0, label: 'Specials' };
   }
 
+  if (/^movies?$/i.test(n)) {
+    return { kind: 'movies', seasonNum: 0, label: 'Movies' };
+  }
+
   // Extras Season 01 / Season 01 Extras / S01 Extras / Extras S01
   const extrasSeason =
     n.match(/^extras?\s*[-–—_]?\s*(?:season\s*)?(\d{1,2})$/i) ||
@@ -214,9 +242,10 @@ function classifyShowChildFolder(name) {
 }
 
 function seasonGroupSortKey(group) {
-  // Main seasons first (autoplay / tabs), then extras, then specials —
+  // Main seasons first, then show movies, then extras, then specials —
   // so extras never sit between Season N and Season N+1.
   if (group.kind === 'specials') return 200000 + (group.number || 0);
+  if (group.kind === 'movies') return 50000 + (group.number || 0);
   if (group.kind === 'extras') {
     // Untied "Extras" before per-season extras blocks
     if (group.number == null || group.number === 0) return 100000;
@@ -390,39 +419,52 @@ function episodeRecord(resourcesDir, videoPath, showTitle, seasonHint, group = n
   const id = makeId(canonRel);
   const stem = stripAudioLangSuffix(path.basename(videoPath, path.extname(videoPath)));
   const codes = parseEpisodeCodes(stem);
-  const kind = group?.kind || 'season';
+  let kind = group?.kind || 'season';
+  if (looksLikeShowMovie(stem)) kind = 'movies';
   const season =
-    kind === 'extras'
-      ? group.seasonNum != null
-        ? group.seasonNum
-        : 0
-      : codes?.season != null
-        ? codes.season
-        : seasonHint != null
-          ? seasonHint
-          : 1;
-  const episode = codes?.episode != null ? codes.episode : 1;
-  const episodeTitle = parseEpisodeTitle(stem, showTitle);
+    kind === 'movies'
+      ? 0
+      : kind === 'extras'
+        ? group.seasonNum != null
+          ? group.seasonNum
+          : 0
+        : codes?.season != null
+          ? codes.season
+          : seasonHint != null
+            ? seasonHint
+            : 1;
+  const episode =
+    kind === 'movies'
+      ? movieNumberFromStem(stem) || 1
+      : codes?.episode != null
+        ? codes.episode
+        : 1;
+  const episodeTitle =
+    kind === 'movies' ? parseShowMovieTitle(stem, showTitle) : parseEpisodeTitle(stem, showTitle);
   const { subtitlePath, subtitles } = attachSubtitles(videoPath);
   const audioTracks = attachAudioTracks(videoPath);
   const defaultPath = audioTracks.find((t) => t.lang === 'en')?.filePath || videoPath;
 
   const groupLabel =
-    group?.label ||
-    (kind === 'specials'
-      ? 'Specials'
-      : kind === 'extras'
-        ? group?.seasonNum != null
-          ? `Extras Season ${String(group.seasonNum).padStart(2, '0')}`
-          : 'Extras'
-        : `Season ${String(season).padStart(2, '0')}`);
+    kind === 'movies'
+      ? 'Movies'
+      : group?.label ||
+        (kind === 'specials'
+          ? 'Specials'
+          : kind === 'extras'
+            ? group?.seasonNum != null
+              ? `Extras Season ${String(group.seasonNum).padStart(2, '0')}`
+              : 'Extras'
+            : `Season ${String(season).padStart(2, '0')}`);
 
   const listGroup =
-    kind === 'extras'
-      ? `extras:${group?.seasonNum != null ? group.seasonNum : 'all'}`
-      : kind === 'specials'
-        ? 'specials:0'
-        : `season:${season}`;
+    kind === 'movies'
+      ? 'movies:0'
+      : kind === 'extras'
+        ? `extras:${group?.seasonNum != null ? group.seasonNum : 'all'}`
+        : kind === 'specials'
+          ? 'specials:0'
+          : `season:${season}`;
 
   return {
     id,
@@ -624,7 +666,7 @@ function dedupeEpisodesByNumber(episodes) {
   const byKey = new Map();
   for (const ep of episodes) {
     const key =
-      ep.groupKind === 'extras' || ep.groupKind === 'specials'
+      ep.groupKind === 'extras' || ep.groupKind === 'specials' || ep.groupKind === 'movies'
         ? `path:${ep.relPath}`
         : `${ep.listGroup || 'season'}:${ep.season}:${ep.episode}`;
     const prev = byKey.get(key);
@@ -821,9 +863,11 @@ function publicSeriesDetail(show) {
           ? s.number
             ? `Extras Season ${String(s.number).padStart(2, '0')}`
             : 'Extras'
-          : s.number === 0
-            ? 'Specials'
-            : `Season ${String(s.number).padStart(2, '0')}`),
+          : s.kind === 'movies'
+            ? 'Movies'
+            : s.number === 0
+              ? 'Specials'
+              : `Season ${String(s.number).padStart(2, '0')}`),
       episodes: s.episodes.map((ep) => ({
         ...publicEpisode(ep),
         groupKind: ep.groupKind || s.kind || 'season',
@@ -870,6 +914,7 @@ function publicPlayable(catalog, id) {
 
   return {
     ...publicEpisode(item),
+    groupKind: item.groupKind || 'season',
     seriesId,
     seriesTitle,
   };

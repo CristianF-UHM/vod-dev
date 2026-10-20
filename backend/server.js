@@ -163,8 +163,13 @@ async function onRemuxFileReady({ mkvPath, mp4Path, outputs }) {
       console.warn(`Poster after remux failed (${updated.id}): ${err.message || err}`);
     }
   } else {
+    // New file (show movie, just-organized special) was not in the last scan.
+    catalog = buildCatalog(RESOURCES_DIR);
+    const added = applyRemuxToCatalog(catalog, { mkvPath, mp4Path: primary, outputs });
     console.log(
-      `Remux ready (not in catalog yet): ${path.relative(RESOURCES_DIR, primary || mkvPath)}`
+      added
+        ? `Remux ready (catalog refreshed): ${path.relative(RESOURCES_DIR, mkvPath)} id ${added.id}`
+        : `Remux ready (not in catalog yet): ${path.relative(RESOURCES_DIR, primary || mkvPath)}`
     );
   }
 }

@@ -11,6 +11,7 @@ function compareSeasonGroups(a, b) {
     const n = g.number || 0
     if (kind === 'specials') return 200000 + n
     if (kind === 'extras') return 100000 + n
+    if (kind === 'movies') return 50000 + n
     return n
   }
   return key(a) - key(b)

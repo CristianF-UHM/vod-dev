@@ -11,6 +11,7 @@ import {
 } from '../api'
 import MediaBadges from '../components/MediaBadges.vue'
 import { enableRemoteSeek } from '../remoteSeek'
+import { createEvenVolume, getEvenVolumePref, setEvenVolumePref } from '../evenVolume'
 import {
   clearPlaylist,
   consumeNext,
@@ -51,6 +52,10 @@ const posterSrc = ref(null)
 const itemType = ref(null)
 
 const autoplayNext = ref(getAutoplayPref())
+const evenVolumeOn = ref(getEvenVolumePref())
+/** @type {import('vue').Ref<'off' | 'on' | 'pending' | 'unsupported'>} */
+const evenVolumeState = ref(evenVolumeOn.value ? 'pending' : 'off')
+const evenVolume = createEvenVolume()
 const playlist = ref(readPlaylist())
 const advancing = ref(false)
 /** Keep native fullscreen across episode changes when possible. */
@@ -124,6 +129,20 @@ const queueItems = computed(() => {
 const canEditQueue = computed(
   () => itemType.value === 'episode' && (playlist.value?.queue?.length || 0) > 0
 )
+const evenVolumeLabel = computed(() => {
+  if (evenVolumeState.value === 'unsupported') return 'N/A'
+  return evenVolumeOn.value ? 'On' : 'Off'
+})
+const evenVolumeTitle = computed(() => {
+  if (evenVolumeState.value === 'unsupported') {
+    return 'This browser can’t run Even Volume. Playback stays normal.'
+  }
+  if (evenVolumeState.value === 'pending') {
+    return 'On — tap once if loud and quiet parts still jump.'
+  }
+  if (evenVolumeOn.value) return 'On — loud peaks softened, quiet parts left as they are'
+  return 'Off — tap to even out loud and quiet parts. Stays on across episodes.'
+})
 
 function refreshPlaylist() {
   playlist.value = readPlaylist()
@@ -287,7 +306,10 @@ async function resolveMeta({ autoStart = false } = {}) {
     if (item.type === 'episode') {
       const s = String(item.season).padStart(2, '0')
       const e = String(item.episode).padStart(2, '0')
-      title.value = `${item.seriesTitle || 'Show'} · S${s}E${e} · ${item.title}`
+      title.value =
+        item.groupKind === 'movies'
+          ? `${item.seriesTitle || 'Show'} · ${item.title}`
+          : `${item.seriesTitle || 'Show'} · S${s}E${e} · ${item.title}`
       backTo.value = item.seriesId
         ? { name: 'show', params: { id: item.seriesId } }
         : { name: 'library' }
@@ -331,8 +353,14 @@ onUnmounted(() => {
   persistProgress({ force: true })
   if (stopRemoteSeek) stopRemoteSeek()
   stopRemoteSeek = null
+  evenVolume.dispose()
   window.removeEventListener('pagehide', onVisibilityPersist)
   document.removeEventListener('visibilitychange', onVisibilityPersist)
+})
+
+watch(playerRef, (el) => {
+  if (!el || !evenVolumeOn.value) return
+  applyEvenVolume(el)
 })
 
 watch(
@@ -341,11 +369,41 @@ watch(
 )
 
 function playVideo() {
+  if (evenVolumeOn.value) evenVolume.unlock()
   playing.value = true
+}
+
+function applyEvenVolume(video) {
+  evenVolume.engage(video).then((state) => {
+    if (!evenVolumeOn.value) return
+    if (state === 'unsupported') {
+      evenVolumeOn.value = false
+      evenVolumeState.value = 'unsupported'
+      setEvenVolumePref(false)
+      return
+    }
+    if (state === 'on' || state === 'pending') evenVolumeState.value = state
+  })
+}
+
+function toggleEvenVolume() {
+  if (evenVolumeState.value === 'unsupported') return
+  if (evenVolumeOn.value) {
+    evenVolume.disable()
+    evenVolumeOn.value = false
+    evenVolumeState.value = 'off'
+    setEvenVolumePref(false)
+    return
+  }
+  evenVolume.unlock()
+  evenVolumeOn.value = true
+  setEvenVolumePref(true)
+  applyEvenVolume(playerRef.value)
 }
 
 function selectAudio(lang) {
   if (selectedAudioLang.value === lang) return
+  if (evenVolumeOn.value) evenVolume.unlock()
   selectedAudioLang.value = lang
   if (playing.value) {
     playing.value = false
@@ -452,6 +510,7 @@ async function onEnded() {
 function onPlayerPlaying(event) {
   applyResumeIfNeeded(event?.target || playerRef.value)
   restoreFullscreenIfNeeded()
+  if (evenVolumeOn.value) applyEvenVolume(event?.target || playerRef.value)
 }
 
 function onPlayerLoadedMetadata(event) {
@@ -491,11 +550,24 @@ function onPlayerPause() {
         </span>
       </p>
 
-      <div
-        v-if="itemType === 'episode'"
-        class="mb-6 flex flex-wrap items-center gap-2"
-      >
+      <div class="mb-6 flex flex-wrap items-center gap-2">
         <button
+          type="button"
+          class="inline-flex items-center rounded border px-2 py-1 text-[10px] font-semibold uppercase tracking-wider transition disabled:cursor-not-allowed disabled:opacity-50"
+          :class="
+            evenVolumeOn
+              ? 'border-amber-500/40 bg-amber-500/15 text-amber-200'
+              : 'border-zinc-600/50 bg-zinc-800/80 text-zinc-500'
+          "
+          :aria-pressed="evenVolumeOn"
+          :disabled="evenVolumeState === 'unsupported'"
+          :title="evenVolumeTitle"
+          @click="toggleEvenVolume"
+        >
+          Even Volume {{ evenVolumeLabel }}
+        </button>
+        <button
+          v-if="itemType === 'episode'"
           type="button"
           class="inline-flex items-center rounded border px-2 py-1 text-[10px] font-semibold uppercase tracking-wider transition"
           :class="
@@ -508,6 +580,7 @@ function onPlayerPause() {
           Autoplay Next {{ autoplayNext ? 'On' : 'Off' }}
         </button>
         <button
+          v-if="itemType === 'episode'"
           type="button"
           class="inline-flex items-center gap-1.5 rounded border px-2 py-1 text-[10px] font-semibold uppercase tracking-wider transition"
           :class="
@@ -525,7 +598,7 @@ function onPlayerPause() {
           Shuffle {{ shuffleOn ? 'On' : 'Off' }}
         </button>
         <button
-          v-if="canEditQueue || queueHint"
+          v-if="itemType === 'episode' && (canEditQueue || queueHint)"
           type="button"
           class="inline-flex items-center gap-1.5 rounded border px-2 py-1 text-[10px] font-semibold uppercase tracking-wider transition"
           :class="

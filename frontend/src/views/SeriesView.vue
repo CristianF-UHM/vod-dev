@@ -32,6 +32,7 @@ function seasonKey(season) {
 function seasonLabel(season) {
   if (!season) return ''
   if (season.label) return season.label
+  if (season.kind === 'movies') return 'Movies'
   if (season.kind === 'extras') {
     return season.number
       ? `Extras Season ${String(season.number).padStart(2, '0')}`
@@ -78,6 +79,9 @@ onMounted(load)
 watch(() => props.id, load)
 
 function episodeLabel(ep) {
+  if (ep.groupKind === 'movies' || activeSeason.value?.kind === 'movies') {
+    return ep.episode ? `Movie ${String(ep.episode).padStart(2, '0')}` : 'Movie'
+  }
   if (ep.groupKind === 'extras' || activeSeason.value?.kind === 'extras') {
     return ep.episode ? `Extra ${String(ep.episode).padStart(2, '0')}` : 'Extra'
   }

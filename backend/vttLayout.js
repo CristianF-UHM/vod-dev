@@ -1,14 +1,22 @@
 /**
  * Flatten messy ASS→VTT karaoke/sign dumps for HTML5 <track>.
  *
- * Native players stack every overlapping cue vertically (dozens of
- * one-syllable romaji lines). Simple rules:
- *   1. Merge identical overlapping cues
- *   2. Prefer real dialogue/signs (up to 3 lines)
- *   3. Drop karaoke "chips" when dialogue is already showing
- *   4. If only chips are active, join them into one horizontal line
- * A single long multi-line cue is left alone.
+ * ffmpeg leaves ASS override tags and vector drawings in the VTT
+ * (e.g. `{*\frz18.734\fax-0.046}`, `m 67.2 235.2 l …`). Browsers show
+ * those as literal numbers between letters.
+ *
+ * Pipeline:
+ *   1. Strip ASS overrides / escapes; drop drawing-only cues
+ *   2. Merge identical overlapping cues
+ *   3. Prefer real dialogue/signs (up to 3 lines)
+ *   4. Drop karaoke "chips" when dialogue is already showing
+ *   5. If only chips are active, join them into one horizontal line
+ *
+ * Call sanitizeVttFile() at extract time so sidecars on disk are clean;
+ * flattenVtt() remains the serve-time safety net.
  */
+
+const fs = require('fs');
 
 const MAX_LINES = 3;
 const CHIP_MAX_CHARS = 14;
@@ -38,12 +46,40 @@ function formatTimestamp(sec) {
   return `${mm}:${ss}`;
 }
 
+/** Remove ASS override blocks and control codes left in VTT text. */
+function stripAssJunk(html) {
+  return String(html || '')
+    // {\an8}, {=106}, {*\frz18.734\fax-0.046}, {\c&H...&}, etc.
+    .replace(/\{[^}]*\}/g, '')
+    // Hard space / soft + hard line breaks
+    .replace(/\\[hHnN]/g, ' ')
+    // Orphan tags if braces were truncated
+    .replace(/\\[a-zA-Z]+\d*(?:\.\d+)?(?:&H[0-9A-Fa-f]+&)?/g, '')
+    .replace(/\\[a-zA-Z]+-?\d*(?:\.\d+)?/g, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .trim();
+}
+
 function plainText(html) {
   return String(html || '')
     .replace(/<[^>]+>/g, '')
     .replace(/&nbsp;/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/**
+ * ASS vector drawing payload (box/clip outlines). Looks like a stream of
+ * coordinates — exactly the "lots of numbers" spam on Mob Psycho signs.
+ */
+function isAssDrawing(plain) {
+  const t = String(plain || '').trim();
+  if (!t) return true;
+  if (!/^[mnlbspc]\s+[\d.-]+/i.test(t)) return false;
+  // No real word of 3+ letters outside drawing command letters
+  const words = t.replace(/[mnlbspc]/gi, ' ').match(/[a-z]{3,}/gi);
+  return !words || words.length === 0;
 }
 
 function isChip(text) {
@@ -65,7 +101,6 @@ function parseVttCues(vttText) {
 
   for (const block of blocks) {
     const lines = block.split('\n').map((l) => l.trimEnd()).filter((l, i, arr) => {
-      // keep internal blank? no — cue text may be multi-line non-empty
       return !(i === 0 && !l) || arr.length === 1;
     });
     if (!lines.length) continue;
@@ -80,13 +115,15 @@ function parseVttCues(vttText) {
       /((?:\d{1,2}:)?\d{2}:\d{2}\.\d{3})\s*-->\s*((?:\d{1,2}:)?\d{2}:\d{2}\.\d{3})/
     );
     if (!tm) continue;
-    const raw = textLines.join('\n').trim();
+    const raw = stripAssJunk(textLines.join('\n').trim());
     if (!raw) continue;
+    const plain = plainText(raw);
+    if (!plain || isAssDrawing(plain)) continue;
     cues.push({
       start: parseTimestamp(tm[1]),
       end: parseTimestamp(tm[2]),
       text: raw,
-      plain: plainText(raw),
+      plain,
     });
   }
   return cues.filter((c) => c.end > c.start && c.plain);
@@ -205,6 +242,43 @@ function flattenVtt(vttText) {
   return parts.join('\n');
 }
 
+/** Heuristic: ffmpeg ASS→VTT left override tags or drawings in the file. */
+function looksDirtyAssVtt(vttText) {
+  const s = String(vttText || '');
+  if (!s) return false;
+  if (/\{[^}]*\\[a-zA-Z]/.test(s)) return true;
+  if (/\{\*=/.test(s) || /\{=/.test(s)) return true;
+  if (/\{\*/.test(s)) return true;
+  // Vector drawing cue bodies
+  if (/(?:^|\n)(?:<[^>]+>)*m\s+[\d.-]+\s+[\d.-]+/m.test(s)) return true;
+  return false;
+}
+
+/**
+ * Write a cleaned HTML5-safe VTT in place (strip ASS junk + flatten overlaps).
+ * @returns {{ changed: boolean, path: string }}
+ */
+function sanitizeVttFile(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) {
+    return { changed: false, path: filePath };
+  }
+  const raw = fs.readFileSync(filePath, 'utf8');
+  if (!raw.trim()) return { changed: false, path: filePath };
+
+  // Always run flatten — cheap, and coalesces karaoke even when tags are gone.
+  const cleaned = flattenVtt(raw);
+  if (cleaned === raw) return { changed: false, path: filePath };
+
+  const tmp = `${filePath}.sanitize-tmp`;
+  fs.writeFileSync(tmp, cleaned, 'utf8');
+  fs.renameSync(tmp, filePath);
+  return { changed: true, path: filePath };
+}
+
 module.exports = {
   flattenVtt,
+  stripAssJunk,
+  isAssDrawing,
+  looksDirtyAssVtt,
+  sanitizeVttFile,
 };

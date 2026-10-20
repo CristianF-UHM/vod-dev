@@ -95,8 +95,11 @@ function createProgressStore(filePath) {
       patch.completed === true ||
       isCompleted(position, duration || prev.duration || 0);
 
-    // Ignore tiny scrub-at-start noise unless marking complete
-    if (!completed && position < MIN_SAVE_SEC && !prev.position) {
+    // Ignore tiny / zero writes unless marking complete.
+    // Force-saves on unmount often see currentTime=0 (poster / remount) and
+    // must not wipe a real in-progress position (common for movies).
+    if (!completed && position < MIN_SAVE_SEC) {
+      if ((prev.position || 0) >= MIN_SAVE_SEC) return prev;
       return prev.id ? prev : null;
     }
 

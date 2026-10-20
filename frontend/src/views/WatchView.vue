@@ -196,7 +196,9 @@ async function persistProgress({ completed = false, force = false } = {}) {
     ? Number(video?.duration) || 0
     : Number(video?.currentTime) || 0
   const duration = Number(video?.duration) || 0
-  if (!completed && !force && position < 5) return
+  // Never send a near-zero position unless completing — unmount/pause with
+  // no <video> (poster) or remount would otherwise wipe movie progress.
+  if (!completed && position < 5) return
 
   const now = Date.now()
   if (!completed && !force && now - lastProgressSaveAt < 10000) return
@@ -320,11 +322,7 @@ function onVisibilityPersist() {
 
 onMounted(() => {
   resolveMeta({ autoStart: Boolean(readPlaylist()) })
-  stopRemoteSeek = enableRemoteSeek(() => {
-    const el = playerRef.value
-    if (!el || !playing.value) return null
-    return el
-  })
+  stopRemoteSeek = enableRemoteSeek(() => playerRef.value)
   window.addEventListener('pagehide', onVisibilityPersist)
   document.addEventListener('visibilitychange', onVisibilityPersist)
 })

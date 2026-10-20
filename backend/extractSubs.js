@@ -20,6 +20,7 @@ const {
   convertSrtFile,
   filterPreferredSubtitleTracks,
 } = require('./srtToVtt');
+const { sanitizeVttFile, looksDirtyAssVtt } = require('./vttLayout');
 
 const execFileAsync = promisify(execFile);
 
@@ -319,12 +320,31 @@ function extractOneStream(mkvPath, streamIndex, outPath) {
           return;
         }
         fs.renameSync(partial, outPath);
+        try {
+          sanitizeVttFile(outPath);
+        } catch (err) {
+          console.warn(`VTT sanitize failed: ${outPath} — ${err.message || err}`);
+        }
         resolve(outPath);
       } catch (err) {
         reject(err);
       }
     });
   });
+}
+
+/** Re-sanitize an existing sidecar if ASS junk is still on disk. */
+function sanitizeExistingVtt(outPath) {
+  if (!outPath || !fs.existsSync(outPath)) return false;
+  try {
+    const raw = fs.readFileSync(outPath, 'utf8');
+    // Skip already-clean dialogue VTTs; always scrub dirty ASS dumps.
+    if (!looksDirtyAssVtt(raw)) return false;
+    return Boolean(sanitizeVttFile(outPath).changed);
+  } catch (err) {
+    console.warn(`VTT sanitize failed: ${outPath} — ${err.message || err}`);
+    return false;
+  }
 }
 
 async function countTextSubStreams(mkvPath) {
@@ -416,6 +436,9 @@ async function extractTextSubsFromMkv(mkvPath, opts = {}) {
     const outPath = plannedVttPath(mkvPath, i);
 
     if (!force && fs.existsSync(outPath)) {
+      if (sanitizeExistingVtt(outPath)) {
+        console.log(`Subs sanitized: ${path.basename(outPath)}`);
+      }
       skipped.push({ reason: 'exists', path: outPath, lang, title });
       manifestTracks.push({ path: outPath, lang, title, label });
       continue;
@@ -483,6 +506,14 @@ async function ensureSubtitlesForVideo(videoPath) {
         convertSrtFile(path.join(dir, name));
       } catch {
         /* ignore */
+      }
+    }
+    // External / previously extracted VTTs — scrub ASS junk left on disk.
+    for (const name of fs.readdirSync(dir)) {
+      if (!name.toLowerCase().startsWith(stem.toLowerCase())) continue;
+      if (!name.toLowerCase().endsWith('.vtt')) continue;
+      if (sanitizeExistingVtt(path.join(dir, name))) {
+        console.log(`Subs sanitized: ${name}`);
       }
     }
   }
@@ -658,6 +689,7 @@ module.exports = {
   probeAudioTracks,
   probeAudioTracksSync,
   orderedAudioStreamIndexes,
+  sanitizeExistingVtt,
   TEXT_SUB_CODECS,
   IMAGE_SUB_CODECS,
   LANG_LABELS,

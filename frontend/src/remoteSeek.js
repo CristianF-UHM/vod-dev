@@ -1,17 +1,59 @@
 /**
- * Samsung TV remote L/R seek while a video is playing.
- * D-pad → mousemove steps of ±20px on one axis.
+ * Seek while a video is playing.
  *
- *   2 steps in a burst → ±10s
- *   4 steps in a burst → ±80s (1:20)
+ * Keyboard (always): ArrowLeft / ArrowRight
+ *   2 presses in a burst → ±10s
+ *   4 presses in a burst → ±80s (1:20)
+ *
+ * TV D-pad (TV only): mousemove with |dx| === 20 (dy ≈ 0), same burst rules.
+ * Continuous hold/drag moves are ignored.
  */
 
 const DPAD_STEP = 20
-const DPAD_TOLERANCE = 6
-const BURST_IDLE_MS = 480
-const STEP_COOLDOWN_MS = 110
+/** Tight — reject anything that isn't a single D-pad tick. */
+const DPAD_TOLERANCE = 2
+/** Wait for more taps before committing (slow double/quad presses). */
+const BURST_IDLE_MS = 900
+/**
+ * Only drop near-simultaneous duplicate events (some TVs fire 2 mousemoves
+ * per click). Real double-taps are slower than this.
+ */
+const MIN_TAP_GAP_MS = 40
 const SEEK_SHORT = 10
 const SEEK_LONG = 80
+
+function mq(query) {
+  try {
+    return window.matchMedia(query).matches
+  } catch {
+    return false
+  }
+}
+
+/** Best-effort TV detection (smart TVs often spoof desktop Chrome). */
+export function isLikelyTv() {
+  if (typeof window === 'undefined') return false
+  const ua = (navigator.userAgent || '').toLowerCase()
+  if (
+    /tizen|webos|web0s|smart-tv|smarttv|viera|bravia|appletv|googletv|android tv|aftb|aftt|aftm|firetv|crkey|hbbtv/.test(
+      ua
+    )
+  ) {
+    return true
+  }
+  // Coarse pointer + large screen, no hover → often TV-in-desktop-UA mode
+  if (mq('(pointer: coarse)') && mq('(min-width: 900px)') && !mq('(hover: hover)')) {
+    return true
+  }
+  // Explicit override for testing: ?tv=1 or localStorage lumen.forceTv=1
+  try {
+    if (new URLSearchParams(window.location.search).get('tv') === '1') return true
+    if (localStorage.getItem('lumen.forceTv') === '1') return true
+  } catch {
+    /* ignore */
+  }
+  return false
+}
 
 function near(v, target) {
   return Math.abs(v - target) <= DPAD_TOLERANCE
@@ -21,12 +63,14 @@ function nearZero(v) {
   return Math.abs(v) <= DPAD_TOLERANCE
 }
 
-/** @returns {'left'|'right'|null} */
+/**
+ * Only exact ±20px horizontal D-pad ticks.
+ * @returns {'left'|'right'|null}
+ */
 function horizontalDirFromDelta(dx, dy) {
   const ax = Math.abs(dx)
   const ay = Math.abs(dy)
   if (near(ax, DPAD_STEP) && nearZero(dy)) return dx > 0 ? 'right' : 'left'
-  if (ax >= DPAD_STEP && ax > ay * 1.5) return dx > 0 ? 'right' : 'left'
   return null
 }
 
@@ -60,7 +104,8 @@ function showSeekToast(delta) {
     document.body.appendChild(el)
   }
   const abs = Math.abs(delta)
-  const label = abs >= 60 ? `${Math.floor(abs / 60)}:${String(abs % 60).padStart(2, '0')}` : `${abs}s`
+  const label =
+    abs >= 60 ? `${Math.floor(abs / 60)}:${String(abs % 60).padStart(2, '0')}` : `${abs}s`
   el.textContent = delta > 0 ? `+${label} →` : `← −${label}`
   el.style.opacity = '1'
   clearTimeout(seekToastTimer)
@@ -74,13 +119,10 @@ function showSeekToast(delta) {
  * @returns {() => void} stop
  */
 export function enableRemoteSeek(getVideo) {
-  let lastX = null
-  let lastY = null
-  /** @type {'left'|'right'|null} */
   let burstDir = null
   let burstCount = 0
   let burstTimer = null
-  let coolUntil = 0
+  let lastTapAt = 0
 
   function resetBurst() {
     burstDir = null
@@ -104,6 +146,59 @@ export function enableRemoteSeek(getVideo) {
     seekVideo(video, dir === 'right' ? seconds : -seconds)
   }
 
+  /**
+   * @param {'left'|'right'} dir
+   */
+  function noteTap(dir) {
+    const video = getVideo?.()
+    if (!video || video.paused || video.ended) {
+      resetBurst()
+      return
+    }
+
+    const now = Date.now()
+    if (now - lastTapAt < MIN_TAP_GAP_MS) return
+    lastTapAt = now
+
+    if (burstDir && dir !== burstDir) {
+      flushBurst()
+    }
+
+    if (burstDir !== dir) {
+      burstDir = dir
+      burstCount = 0
+    }
+    burstCount += 1
+
+    if (burstTimer) clearTimeout(burstTimer)
+
+    if (burstCount >= 4) {
+      flushBurst()
+      return
+    }
+
+    burstTimer = setTimeout(flushBurst, BURST_IDLE_MS)
+  }
+
+  function onKeyDown(e) {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+    // Ignore key-repeat from holding the button — we count discrete presses.
+    if (e.repeat) return
+
+    const video = getVideo?.()
+    if (!video || video.paused || video.ended) return
+
+    // Don't steal arrows from inputs / focusable UI.
+    const tag = (e.target && e.target.tagName) || ''
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+
+    e.preventDefault()
+    noteTap(e.key === 'ArrowRight' ? 'right' : 'left')
+  }
+
+  let lastX = null
+  let lastY = null
+
   function onMove(e) {
     const x = e.clientX
     const y = e.clientY
@@ -118,6 +213,8 @@ export function enableRemoteSeek(getVideo) {
     lastX = x
     lastY = y
 
+    if (dx === 0 && dy === 0) return
+
     const video = getVideo?.()
     if (!video || video.paused || video.ended) {
       resetBurst()
@@ -125,37 +222,26 @@ export function enableRemoteSeek(getVideo) {
     }
 
     const dir = horizontalDirFromDelta(dx, dy)
-    if (!dir) return
-
-    const now = Date.now()
-    if (now < coolUntil) return
-    coolUntil = now + STEP_COOLDOWN_MS
-
-    if (burstDir && dir !== burstDir) {
-      flushBurst()
-    }
-
-    if (burstDir !== dir) {
-      burstDir = dir
-      burstCount = 0
-    }
-    burstCount += 1
-
-    if (burstTimer) clearTimeout(burstTimer)
-
-    // Hit long-seek threshold — apply immediately
-    if (burstCount >= 4) {
-      flushBurst()
+    if (!dir) {
+      if (Math.abs(dx) > DPAD_TOLERANCE || Math.abs(dy) > DPAD_TOLERANCE) {
+        resetBurst()
+      }
       return
     }
 
-    burstTimer = setTimeout(flushBurst, BURST_IDLE_MS)
+    noteTap(dir)
   }
 
-  document.addEventListener('mousemove', onMove, { capture: true, passive: true })
+  document.addEventListener('keydown', onKeyDown, true)
+
+  const tv = isLikelyTv()
+  if (tv) {
+    document.addEventListener('mousemove', onMove, { capture: true, passive: true })
+  }
 
   return () => {
-    document.removeEventListener('mousemove', onMove, true)
+    document.removeEventListener('keydown', onKeyDown, true)
+    if (tv) document.removeEventListener('mousemove', onMove, true)
     resetBurst()
     lastX = null
     lastY = null

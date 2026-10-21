@@ -6,9 +6,7 @@
  * Single-audio sources stay:
  *   show.mkv  →  show.mp4
  *
- * H.264 video is stream-copied. HEVC and anything else is transcoded to H.264 —
- * Chrome paints those as a black frame with working audio and captions, while
- * Edge and VLC still show a picture. Original MKV kept.
+ * Video is stream-copied; each audio track is AAC. Original MKV kept.
  */
 
 const { spawn } = require('child_process');
@@ -56,31 +54,7 @@ function cleanupPartial(partial) {
   }
 }
 
-const BROWSER_VIDEO_CODECS = new Set(['h264']);
-
-function videoCodecFromStreams(streams) {
-  const video = (streams || []).find((s) => s.codec_type === 'video');
-  return String(video?.codec_name || '').toLowerCase();
-}
-
-/** Existing MP4 counts only when Chrome can actually paint the picture. */
-async function mp4IsBrowserPlayable(mp4Path) {
-  if (!fs.existsSync(mp4Path)) return false;
-  try {
-    if (fs.statSync(mp4Path).size < 1000) return false;
-  } catch {
-    return false;
-  }
-  try {
-    const codec = videoCodecFromStreams(await probeStreams(mp4Path));
-    if (!codec) return true;
-    return BROWSER_VIDEO_CODECS.has(codec);
-  } catch {
-    return true;
-  }
-}
-
-function remuxOneAudio(mkvPath, mp4Path, audioStream, { transcodeVideo = false } = {}) {
+function remuxOneAudio(mkvPath, mp4Path, audioStream) {
   return new Promise((resolve, reject) => {
     const partial = tempMp4Path(mp4Path);
     cleanupPartial(partial);
@@ -91,28 +65,7 @@ function remuxOneAudio(mkvPath, mp4Path, audioStream, { transcodeVideo = false }
     } else {
       args.push('-map', '0:a:0?');
     }
-    if (transcodeVideo) {
-      args.push(
-        '-c:v',
-        'libx264',
-        '-preset',
-        'veryfast',
-        '-crf',
-        '20',
-        '-pix_fmt',
-        'yuv420p',
-        '-profile:v',
-        'high',
-        '-level:v',
-        '4.1',
-        '-c:a',
-        'aac',
-        '-b:a',
-        '192k'
-      );
-    } else {
-      args.push('-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k');
-    }
+    args.push('-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k');
     if (audioStream?.tags?.language) {
       args.push('-metadata:s:a:0', `language=${audioStream.tags.language}`);
     }
@@ -171,8 +124,6 @@ async function planLanguageOutputs(mkvPath) {
     streams = [];
   }
   const audio = orderedAudioStreamIndexes(streams);
-  const sourceCodec = videoCodecFromStreams(streams);
-  const transcodeVideo = Boolean(sourceCodec) && !BROWSER_VIDEO_CODECS.has(sourceCodec);
   if (audio.length === 0) {
     const mp4Path = outputPathFor(mkvPath, [], null, 0);
     return [
@@ -181,31 +132,26 @@ async function planLanguageOutputs(mkvPath) {
         label: 'Default',
         mp4Path,
         stream: null,
-        exists: transcodeVideo ? await mp4IsBrowserPlayable(mp4Path) : fs.existsSync(mp4Path),
-        transcodeVideo,
+        exists: fs.existsSync(mp4Path),
       },
     ];
   }
 
-  const planned = [];
-  for (let index = 0; index < audio.length; index += 1) {
-    const stream = audio[index];
+  return audio.map((stream, index) => {
     const lang = langCodeForStream(stream, index);
     const title = stream.tags?.title ? String(stream.tags.title).trim() : null;
     const label = title
       ? `${title}${lang ? ` (${langLabel(lang, index)})` : ''}`
       : langLabel(lang, index);
     const mp4Path = outputPathFor(mkvPath, audio, stream, index);
-    planned.push({
-      lang,
+    return {
+      lang: audio.length <= 1 ? lang : lang,
       label,
       mp4Path,
       stream,
-      exists: transcodeVideo ? await mp4IsBrowserPlayable(mp4Path) : fs.existsSync(mp4Path),
-      transcodeVideo,
-    });
-  }
-  return planned;
+      exists: fs.existsSync(mp4Path),
+    };
+  });
 }
 
 function needsRemux(mkvPath, outputs) {
@@ -227,12 +173,7 @@ async function remuxFile(mkvPath) {
       outputs.push(plan);
       continue;
     }
-    if (plan.transcodeVideo) {
-      console.log(`H.264 transcode for Chrome: ${path.basename(plan.mp4Path)}`);
-    }
-    await remuxOneAudio(mkvPath, plan.mp4Path, plan.stream, {
-      transcodeVideo: plan.transcodeVideo,
-    });
+    await remuxOneAudio(mkvPath, plan.mp4Path, plan.stream);
     outputs.push({ ...plan, exists: true });
   }
 

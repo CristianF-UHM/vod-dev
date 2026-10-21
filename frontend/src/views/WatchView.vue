@@ -8,6 +8,9 @@ import {
   saveProgress,
   subtitleUrl,
   videoUrl,
+  evenTrackFileUrl,
+  fetchEvenTrack,
+  requestEvenTrack,
 } from '../api'
 import MediaBadges from '../components/MediaBadges.vue'
 import { enableRemoteSeek } from '../remoteSeek'
@@ -56,6 +59,12 @@ const evenVolumeOn = ref(getEvenVolumePref())
 /** @type {import('vue').Ref<'off' | 'on' | 'pending' | 'unsupported'>} */
 const evenVolumeState = ref(evenVolumeOn.value ? 'pending' : 'off')
 const evenVolume = createEvenVolume()
+/** @type {import('vue').Ref<'off' | 'building' | 'on' | 'error'>} */
+const evenTrackState = ref('off')
+const evenTrackProgress = ref(0)
+let evenTrackPoll = 0
+const evenAudioRef = ref(null)
+let evenSilenceLock = false
 const playlist = ref(readPlaylist())
 const advancing = ref(false)
 /** Keep native fullscreen across episode changes when possible. */
@@ -140,9 +149,21 @@ const evenVolumeTitle = computed(() => {
   if (evenVolumeState.value === 'pending') {
     return 'On — tap once if loud and quiet parts still jump.'
   }
-  if (evenVolumeOn.value) return 'On — loud peaks softened, quiet parts left as they are'
+  if (evenVolumeOn.value) {
+    return 'On — aggressive trial. Quiet still lifted. Loud scenes and peaks pulled down.'
+  }
   return 'Off — tap to even out loud and quiet parts. Stays on across episodes.'
 })
+const evenTrackLabel = computed(() => {
+  if (evenTrackState.value === 'building') {
+    return evenTrackProgress.value > 0 ? `Building ${evenTrackProgress.value}%` : 'Building'
+  }
+  if (evenTrackState.value === 'on') return 'On'
+  if (evenTrackState.value === 'error') return 'Failed'
+  return 'Off'
+})
+const evenTrackTitle =
+  'Plays a generated audio file beside the picture. Quietest to loudest: +12, +10, +8, +7, +6, +4, +2, 0, −1, −2 dB. The first build takes about half a minute.'
 
 function refreshPlaylist() {
   playlist.value = readPlaylist()
@@ -241,6 +262,10 @@ async function persistProgress({ completed = false, force = false } = {}) {
 }
 
 async function resolveMeta({ autoStart = false } = {}) {
+  evenTrackPoll += 1
+  stopEvenAudio()
+  evenTrackState.value = 'off'
+  evenTrackProgress.value = 0
   // Soft advance: keep the <video> mounted so native fullscreen can survive.
   const soft = autoStart && playing.value
   loading.value = true
@@ -350,6 +375,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  evenTrackPoll += 1
   persistProgress({ force: true })
   if (stopRemoteSeek) stopRemoteSeek()
   stopRemoteSeek = null
@@ -395,14 +421,167 @@ function toggleEvenVolume() {
     setEvenVolumePref(false)
     return
   }
+  if (evenTrackState.value === 'on') {
+    stopEvenAudio()
+    evenTrackState.value = 'off'
+  }
   evenVolume.unlock()
   evenVolumeOn.value = true
   setEvenVolumePref(true)
   applyEvenVolume(playerRef.value)
 }
 
+function audioQuery() {
+  return audioTracks.value.length > 1 ? selectedAudioLang.value : null
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function evenAudioEl() {
+  return evenAudioRef.value
+}
+
+function holdVideoSilent(video) {
+  if (!video || video.dataset.lumenEvenTrack === '1') return
+  video.dataset.lumenPrevMuted = video.muted ? '1' : '0'
+  video.dataset.lumenEvenTrack = '1'
+  evenSilenceLock = true
+  video.muted = true
+  evenSilenceLock = false
+}
+
+function releaseVideoSilent(video) {
+  if (!video || video.dataset.lumenEvenTrack !== '1') return
+  evenSilenceLock = true
+  video.muted = video.dataset.lumenPrevMuted === '1'
+  evenSilenceLock = false
+  delete video.dataset.lumenEvenTrack
+  delete video.dataset.lumenPrevMuted
+}
+
+function startEvenAudio() {
+  const video = playerRef.value
+  const audio = evenAudioEl()
+  if (!video || !audio) return
+  audio.volume = video.volume
+  audio.playbackRate = video.playbackRate || 1
+  const url = evenTrackFileUrl(props.id, audioQuery())
+  const absolute = new URL(url, window.location.origin).href
+  const align = () => {
+    try {
+      audio.currentTime = video.currentTime || 0
+    } catch {
+      /* ignore */
+    }
+    if (video.paused) {
+      holdVideoSilent(video)
+      return
+    }
+    audio.play().then(() => {
+      if (evenTrackState.value !== 'on') return
+      holdVideoSilent(video)
+    }).catch(() => {
+      if (evenTrackState.value !== 'on') return
+      stopEvenAudio()
+      evenTrackState.value = 'error'
+    })
+  }
+  audio.onerror = () => {
+    if (evenTrackState.value !== 'on') return
+    stopEvenAudio()
+    evenTrackState.value = 'error'
+  }
+  if (audio.src !== absolute) {
+    audio.src = url
+    audio.addEventListener('loadedmetadata', align, { once: true })
+    return
+  }
+  align()
+}
+
+function stopEvenAudio() {
+  const audio = evenAudioEl()
+  if (audio) {
+    audio.pause()
+    audio.removeAttribute('src')
+    audio.load()
+  }
+  releaseVideoSilent(playerRef.value)
+}
+
+function nudgeEvenAudio() {
+  const video = playerRef.value
+  const audio = evenAudioEl()
+  if (!video || !audio || evenTrackState.value !== 'on' || audio.readyState < 1) return
+  if (Math.abs((audio.currentTime || 0) - (video.currentTime || 0)) > 0.12) {
+    try {
+      audio.currentTime = video.currentTime
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function onVideoVolume() {
+  const video = playerRef.value
+  const audio = evenAudioEl()
+  if (!video || evenTrackState.value !== 'on' || !audio || evenSilenceLock) return
+  audio.volume = video.volume
+  if (!video.muted) {
+    evenSilenceLock = true
+    video.muted = true
+    evenSilenceLock = false
+  }
+}
+
+async function toggleEvenTrack() {
+  if (evenTrackState.value === 'building') return
+  if (evenTrackState.value === 'on') {
+    stopEvenAudio()
+    evenTrackState.value = 'off'
+    return
+  }
+  if (evenVolumeOn.value) {
+    evenVolume.disable()
+    evenVolumeOn.value = false
+    evenVolumeState.value = 'off'
+    setEvenVolumePref(false)
+  }
+  const gen = ++evenTrackPoll
+  evenTrackState.value = 'building'
+  evenTrackProgress.value = 0
+  try {
+    let status = await requestEvenTrack(props.id, audioQuery())
+    while (gen === evenTrackPoll && status.status === 'running') {
+      if (typeof status.progress === 'number') evenTrackProgress.value = status.progress
+      await sleep(1000)
+      if (gen !== evenTrackPoll) return
+      status = await fetchEvenTrack(props.id, audioQuery())
+    }
+    if (gen !== evenTrackPoll) return
+    if (status.status !== 'ready') {
+      throw new Error(status.error || 'The even track did not build.')
+    }
+    evenTrackProgress.value = 100
+    evenTrackState.value = 'on'
+    startEvenAudio()
+  } catch (err) {
+    if (gen !== evenTrackPoll) return
+    evenTrackState.value = 'error'
+    evenTrackProgress.value = 0
+    console.warn(err)
+  }
+}
+
 function selectAudio(lang) {
   if (selectedAudioLang.value === lang) return
+  if (evenTrackState.value === 'on' || evenTrackState.value === 'building') {
+    evenTrackPoll += 1
+    stopEvenAudio()
+    evenTrackState.value = 'off'
+  }
   if (evenVolumeOn.value) evenVolume.unlock()
   selectedAudioLang.value = lang
   if (playing.value) {
@@ -497,6 +676,7 @@ async function goNext() {
 }
 
 async function onEnded() {
+  evenAudioRef.value?.pause()
   await persistProgress({ completed: true, force: true })
   if (!autoplayNext.value || advancing.value) return
   captureFullscreenIntent()
@@ -511,6 +691,19 @@ function onPlayerPlaying(event) {
   applyResumeIfNeeded(event?.target || playerRef.value)
   restoreFullscreenIfNeeded()
   if (evenVolumeOn.value) applyEvenVolume(event?.target || playerRef.value)
+  if (evenTrackState.value === 'on') {
+    const audio = evenAudioEl()
+    const video = playerRef.value
+    if (!audio?.getAttribute('src')) {
+      startEvenAudio()
+      return
+    }
+    if (audio && video) {
+      audio.playbackRate = video.playbackRate || 1
+      nudgeEvenAudio()
+      audio.play().catch(() => {})
+    }
+  }
 }
 
 function onPlayerLoadedMetadata(event) {
@@ -518,11 +711,24 @@ function onPlayerLoadedMetadata(event) {
 }
 
 function onPlayerTimeUpdate() {
+  if (evenTrackState.value === 'on') nudgeEvenAudio()
   persistProgress()
 }
 
 function onPlayerPause() {
+  if (evenTrackState.value === 'on') evenAudioRef.value?.pause()
   persistProgress({ force: true })
+}
+
+function onPlayerSeeked() {
+  if (evenTrackState.value === 'on') nudgeEvenAudio()
+}
+
+function onPlayerRate() {
+  const video = playerRef.value
+  const audio = evenAudioEl()
+  if (!video || !audio || evenTrackState.value !== 'on') return
+  audio.playbackRate = video.playbackRate || 1
 }
 </script>
 
@@ -565,6 +771,23 @@ function onPlayerPause() {
           @click="toggleEvenVolume"
         >
           Even Volume {{ evenVolumeLabel }}
+        </button>
+        <button
+          type="button"
+          class="inline-flex items-center rounded border px-2 py-1 text-[10px] font-semibold uppercase tracking-wider transition disabled:cursor-not-allowed disabled:opacity-50"
+          :class="
+            evenTrackState === 'on'
+              ? 'border-sky-500/40 bg-sky-500/15 text-sky-200'
+              : evenTrackState === 'error'
+                ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                : 'border-zinc-600/50 bg-zinc-800/80 text-zinc-500'
+          "
+          :aria-pressed="evenTrackState === 'on'"
+          :disabled="evenTrackState === 'building'"
+          :title="evenTrackTitle"
+          @click="toggleEvenTrack"
+        >
+          Even Track {{ evenTrackLabel }}
         </button>
         <button
           v-if="itemType === 'episode'"
@@ -754,6 +977,7 @@ function onPlayerPause() {
               :key="`player-${selectedAudioLang}`"
               data-lumen-player
               class="absolute inset-0 h-full w-full bg-black object-contain"
+              :class="{ 'lumen-even-audio': evenVolumeState === 'on' || evenTrackState === 'on' }"
               :src="stream"
               controls
               autoplay
@@ -764,6 +988,9 @@ function onPlayerPause() {
               @loadedmetadata="onPlayerLoadedMetadata"
               @timeupdate="onPlayerTimeUpdate"
               @pause="onPlayerPause"
+              @seeked="onPlayerSeeked"
+              @ratechange="onPlayerRate"
+              @volumechange="onVideoVolume"
             >
               <track
                 v-for="(track, i) in subtitleTracks"
@@ -776,6 +1003,7 @@ function onPlayerPause() {
               />
             </video>
           </Transition>
+          <audio ref="evenAudioRef" preload="auto" class="hidden" />
         </div>
 
         <div class="flex flex-wrap items-start justify-between gap-4 px-6 py-5">
@@ -825,3 +1053,11 @@ function onPlayerPause() {
     </template>
   </div>
 </template>
+
+<style scoped>
+/* Even Volume already plays the audio. The native mute control would
+   turn the element back on and double it, and it sits there looking muted. */
+video.lumen-even-audio::-webkit-media-controls-mute-button {
+  display: none;
+}
+</style>

@@ -1,11 +1,17 @@
 /**
  * Even Volume — dynamic-range compression on the watch page.
  *
- * Quiet parts come up, peaks come down. Files are not rewritten.
+ * Aggressive A/B: keep the quiet-floor lift, pull loud scenes down.
+ * Threshold -40 dB, knee 12, ratio 20:1, fast attack. Post gain -5.2 dB
+ * holds a -36 dB tone near +14 dB. In Chrome a -24 dB tone is about +4 dB,
+ * a -12 dB tone about -7 dB, and a -6 dB peak about -12 dB.
+ *
  * Audio is taken with captureStream(), not createMediaElementSource().
  * Chrome draws a black picture (audio and captions still work) when the
  * element itself is pulled into Web Audio. The element stays muted only
- * while Even Volume is on, so the processed track isn't doubled.
+ * while Even Volume is on, so the processed track isn't doubled. The native
+ * mute button is hidden then; if it is toggled anyway, mute is put back and
+ * the slider level is applied to the processed output instead.
  */
 
 const STORAGE_KEY = 'lumen.evenVolume'
@@ -38,8 +44,8 @@ export function createEvenVolume() {
   let compressor = null
   /** @type {GainNode | null} */
   let makeup = null
-  /** @type {DynamicsCompressorNode | null} */
-  let limiter = null
+  /** @type {GainNode | null} */
+  let output = null
   /** @type {MediaElementAudioSourceNode | null} */
   let sourceNode = null
   /** @type {HTMLVideoElement | null} */
@@ -53,6 +59,9 @@ export function createEvenVolume() {
   let route = 'none'
   /** @type {((ev: Event) => void) | null} */
   let gestureHandler = null
+  /** @type {((ev: Event) => void) | null} */
+  let volumeHandler = null
+  let silenceLock = false
 
   function ensureContext() {
     if (ctx) return ctx
@@ -72,24 +81,19 @@ export function createEvenVolume() {
       }
     }
 
-    // Pull peaks down. No makeup boost — a fixed lift made the whole
-    // track louder and hid the comparison. Quiet passages stay as they were.
+    // Aggressive trial: quiet floor stays up, loud scenes and peaks come down.
     compressor = ctx.createDynamicsCompressor()
-    compressor.threshold.value = -14
-    compressor.knee.value = 8
-    compressor.ratio.value = 8
-    compressor.attack.value = 0.005
-    compressor.release.value = 0.22
+    compressor.threshold.value = -40
+    compressor.knee.value = 12
+    compressor.ratio.value = 20
+    compressor.attack.value = 0.003
+    compressor.release.value = 0.2
 
     makeup = ctx.createGain()
-    makeup.gain.value = 1
+    makeup.gain.value = 10 ** (-5.2 / 20)
 
-    limiter = ctx.createDynamicsCompressor()
-    limiter.threshold.value = -2
-    limiter.knee.value = 0
-    limiter.ratio.value = 20
-    limiter.attack.value = 0.002
-    limiter.release.value = 0.05
+    output = ctx.createGain()
+    output.gain.value = 1
 
     ctx.addEventListener('statechange', () => {
       if (ctx && ctx.state === 'suspended' && enabled && sourceEl && !sourceEl.paused) {
@@ -109,20 +113,20 @@ export function createEvenVolume() {
   }
 
   function connectSource(mode) {
-    if (!sourceNode || !ctx || !compressor || !makeup || !limiter) return
+    if (!sourceNode || !ctx || !compressor || !makeup || !output) return
     if (route === mode) return
     disconnectNode(sourceNode)
     disconnectNode(compressor)
     disconnectNode(makeup)
-    disconnectNode(limiter)
+    disconnectNode(output)
     if (mode === 'even') {
       sourceNode.connect(compressor)
       compressor.connect(makeup)
-      makeup.connect(limiter)
-      limiter.connect(ctx.destination)
+      makeup.connect(output)
     } else {
-      sourceNode.connect(ctx.destination)
+      sourceNode.connect(output)
     }
+    output.connect(ctx.destination)
     route = mode
   }
 
@@ -180,9 +184,51 @@ export function createEvenVolume() {
     document.addEventListener('keydown', gestureHandler, true)
   }
 
+  function unbindVolume(video) {
+    if (!video || !volumeHandler) return
+    video.removeEventListener('volumechange', volumeHandler)
+  }
+
+  /** Slider level. The element's muted flag is only the silence hold. */
+  function applyOutputLevel(video) {
+    if (!output || !video) return
+    output.gain.value = video.volume
+  }
+
+  /**
+   * Keep the element silent so its audio is not added to the processed copy.
+   * Muting fires volumechange; that must not zero the processed output.
+   */
+  function holdSilent(video) {
+    if (!video) return
+    if (video.dataset.lumenEvenMute !== '1') {
+      video.dataset.lumenPrevMuted = video.muted ? '1' : '0'
+      video.dataset.lumenEvenMute = '1'
+    }
+    unbindVolume(video)
+    volumeHandler = () => {
+      if (silenceLock || !enabled || video !== sourceEl) return
+      applyOutputLevel(video)
+      if (!video.muted) {
+        silenceLock = true
+        video.muted = true
+        silenceLock = false
+        applyOutputLevel(video)
+      }
+    }
+    video.addEventListener('volumechange', volumeHandler)
+    silenceLock = true
+    video.muted = true
+    silenceLock = false
+    applyOutputLevel(video)
+  }
+
   function restoreElementAudio(video) {
     if (!video || video.dataset.lumenEvenMute !== '1') return
+    unbindVolume(video)
+    silenceLock = true
     video.muted = video.dataset.lumenPrevMuted === '1'
+    silenceLock = false
     delete video.dataset.lumenEvenMute
     delete video.dataset.lumenPrevMuted
   }
@@ -215,11 +261,7 @@ export function createEvenVolume() {
       if (sourceEl !== video) route = 'none'
       sourceNode = existing
       sourceEl = video
-      if (video.dataset.lumenEvenMute !== '1') {
-        video.dataset.lumenPrevMuted = video.muted ? '1' : '0'
-        video.dataset.lumenEvenMute = '1'
-        video.muted = true
-      }
+      holdSilent(video)
       connectSource(enabled ? 'even' : 'dry')
       return true
     }
@@ -244,12 +286,10 @@ export function createEvenVolume() {
       unsupported = true
       return false
     }
-    video.dataset.lumenPrevMuted = video.muted ? '1' : '0'
-    video.dataset.lumenEvenMute = '1'
-    video.muted = true
     sources.set(video, sourceNode)
     sourceEl = video
     route = 'none'
+    holdSilent(video)
     connectSource(enabled ? 'even' : 'dry')
     return true
   }
@@ -318,7 +358,8 @@ export function createEvenVolume() {
     sourceEl = null
     compressor = null
     makeup = null
-    limiter = null
+    output = null
+    volumeHandler = null
   }
 
   return {

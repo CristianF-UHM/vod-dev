@@ -103,6 +103,33 @@ export function videoUrl(id, audio) {
   return `${API_BASE}/video/${id}`
 }
 
+export function evenTrackFileUrl(id, audio) {
+  const params = new URLSearchParams()
+  if (audio) params.set('audio', audio)
+  const query = params.toString()
+  return `${API_BASE}/even-track/${id}/file${query ? `?${query}` : ''}`
+}
+
+export async function requestEvenTrack(id, audio) {
+  const params = new URLSearchParams()
+  if (audio) params.set('audio', audio)
+  const query = params.toString()
+  const res = await fetch(`${API_BASE}/even-track/${id}${query ? `?${query}` : ''}`, {
+    method: 'POST',
+  })
+  if (!res.ok) throw new Error('Could not start the even track')
+  return res.json()
+}
+
+export async function fetchEvenTrack(id, audio) {
+  const params = new URLSearchParams()
+  if (audio) params.set('audio', audio)
+  const query = params.toString()
+  const res = await fetch(`${API_BASE}/even-track/${id}${query ? `?${query}` : ''}`)
+  if (!res.ok) throw new Error('Could not check the even track')
+  return res.json()
+}
+
 export function subtitleUrl(id, track) {
   if (track == null || track === '') return `${API_BASE}/subtitles/${id}`
   return `${API_BASE}/subtitles/${id}/${track}`

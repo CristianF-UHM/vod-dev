@@ -38,18 +38,22 @@ const {
 const { generateAllPosters, ensurePoster } = require('./posters');
 const { createRemuxQueue, listMkvRecursive } = require('./remux');
 const { ensureSubtitlesForVideo, ensureSubtitlesInDir } = require('./extractSubs');
+const { createEvenTracks } = require('./evenTrack');
 const { createProgressStore } = require('./progress');
 const { flattenVtt } = require('./vttLayout');
 
 const PORT = 5000;
 const RESOURCES_DIR = path.join(__dirname, '..', 'resources');
 const POSTER_CACHE_DIR = path.join(RESOURCES_DIR, '.cache', 'posters');
+const EVEN_CACHE_DIR = path.join(RESOURCES_DIR, '.cache', 'even');
+const evenTracks = createEvenTracks(EVEN_CACHE_DIR);
 const PROGRESS_FILE = path.join(RESOURCES_DIR, '.cache', 'progress.json');
 const progressStore = createProgressStore(PROGRESS_FILE);
 
 /** Extension → Content-Type for /video responses. */
 const CONTENT_TYPES = {
   '.mp4': 'video/mp4',
+  '.m4a': 'audio/mp4',
   '.webm': 'video/webm',
   '.ogg': 'video/ogg',
   '.mkv': 'video/x-matroska',
@@ -331,6 +335,11 @@ app.get('/library/items/:id', (req, res) => {
  * GET /video/:id — progressive download with HTTP Range support.
  * Optional ?audio=en|ja selects a per-language MP4 copy.
  */
+function evenLang(audioQuery) {
+  const lang = String(audioQuery || '').trim().toLowerCase();
+  return lang || 'default';
+}
+
 app.get('/video/:id', (req, res) => {
   const item = getPlayable(catalog, req.params.id);
   const filePath = resolvePlayablePath(item, req.query.audio);
@@ -340,6 +349,35 @@ app.get('/video/:id', (req, res) => {
     });
   }
   streamVideo(filePath, req, res);
+});
+
+function evenSource(req) {
+  const item = getPlayable(catalog, req.params.id);
+  const filePath = resolvePlayablePath(item, req.query.audio);
+  if (!item || !assertUnderResources(filePath)) return null;
+  return { filePath, lang: evenLang(req.query.audio) };
+}
+
+app.get('/even-track/:id/file', (req, res) => {
+  const src = evenSource(req);
+  if (!src) return res.status(404).json({ error: 'No video found for that id.' });
+  const filePath = evenTracks.readyFile(src.filePath, req.params.id, src.lang);
+  if (!filePath || !assertUnderResources(filePath)) {
+    return res.status(404).json({ error: 'Even track is not ready.' });
+  }
+  streamVideo(filePath, req, res);
+});
+
+app.get('/even-track/:id', (req, res) => {
+  const src = evenSource(req);
+  if (!src) return res.status(404).json({ error: 'No video found for that id.' });
+  res.json(evenTracks.status(src.filePath, req.params.id, src.lang));
+});
+
+app.post('/even-track/:id', (req, res) => {
+  const src = evenSource(req);
+  if (!src) return res.status(404).json({ error: 'No video found for that id.' });
+  res.json(evenTracks.start(src.filePath, req.params.id, src.lang));
 });
 
 /**

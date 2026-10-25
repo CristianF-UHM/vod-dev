@@ -151,6 +151,20 @@ function movieNumberFromStem(stem) {
  * "Jujutsu Kaisen Movie 01 Jujutsu Kaisen 0" → "Jujutsu Kaisen 0".
  * Drops one leading show title and the Movie NN marker; keeps the rest.
  */
+function franchiseMovieTitle(stem) {
+  const cleaned = String(stem)
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/[._]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned || 'Movie';
+}
+
+function yearInTitle(title) {
+  const match = String(title).match(/\((19|20)\d{2}\)/);
+  return match ? Number(match[0].slice(1, -1)) : null;
+}
+
 function parseShowMovieTitle(stem, showTitle) {
   let text = stripReleaseNoise(stem);
   const show = stripReleaseNoise(showTitle);
@@ -440,7 +454,11 @@ function episodeRecord(resourcesDir, videoPath, showTitle, seasonHint, group = n
         ? codes.episode
         : 1;
   const episodeTitle =
-    kind === 'movies' ? parseShowMovieTitle(stem, showTitle) : parseEpisodeTitle(stem, showTitle);
+    kind === 'movies'
+      ? looksLikeShowMovie(stem)
+        ? parseShowMovieTitle(stem, showTitle)
+        : franchiseMovieTitle(stem)
+      : parseEpisodeTitle(stem, showTitle);
   const { subtitlePath, subtitles } = attachSubtitles(videoPath);
   const audioTracks = attachAudioTracks(videoPath);
   const defaultPath = audioTracks.find((t) => t.lang === 'en')?.filePath || videoPath;
@@ -607,6 +625,17 @@ function scanSeries(resourcesDir) {
 
     // One row per SxxExx in main seasons; extras/specials dedupe by path
     const deduped = dedupeEpisodesByNumber(episodes);
+    const unnumberedMovies = deduped.filter(
+      (ep) => ep.groupKind === 'movies' && !movieNumberFromStem(path.basename(ep.videoPath || ''))
+    );
+    unnumberedMovies.sort((a, b) => {
+      const yearA = yearInTitle(a.title) ?? 9999;
+      const yearB = yearInTitle(b.title) ?? 9999;
+      return yearA - yearB || a.title.localeCompare(b.title);
+    });
+    unnumberedMovies.forEach((ep, index) => {
+      ep.episode = index + 1;
+    });
     deduped.sort((a, b) => a.season - b.season || a.episode - b.episode || a.title.localeCompare(b.title));
 
     const seasonsMap = new Map();

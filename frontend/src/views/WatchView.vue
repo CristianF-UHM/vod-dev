@@ -287,7 +287,10 @@ async function resolveMeta({ autoStart = false } = {}) {
     if (item.type === 'episode') {
       const s = String(item.season).padStart(2, '0')
       const e = String(item.episode).padStart(2, '0')
-      title.value = `${item.seriesTitle || 'Show'} · S${s}E${e} · ${item.title}`
+      title.value =
+        item.groupKind === 'movies'
+          ? `${item.seriesTitle || 'Show'} · ${item.title}`
+          : `${item.seriesTitle || 'Show'} · S${s}E${e} · ${item.title}`
       backTo.value = item.seriesId
         ? { name: 'show', params: { id: item.seriesId } }
         : { name: 'library' }

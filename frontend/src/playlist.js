@@ -30,10 +30,15 @@ export function episodeMetaMap(series) {
       if (!ep?.id) continue
       const s = Number(ep.season ?? season.number ?? 0)
       const e = Number(ep.episode ?? 0)
+      const kind = ep.groupKind || season.kind || 'season'
       const code =
-        s === 0
-          ? `Special ${String(e).padStart(2, '0')}`
-          : `S${String(s).padStart(2, '0')}E${String(e).padStart(2, '0')}`
+        kind === 'movies'
+          ? `Movie ${String(e).padStart(2, '0')}`
+          : kind === 'extras'
+            ? `Extra ${String(e).padStart(2, '0')}`
+            : s === 0 || kind === 'specials'
+              ? `Special ${String(e).padStart(2, '0')}`
+              : `S${String(s).padStart(2, '0')}E${String(e).padStart(2, '0')}`
       map.set(ep.id, {
         id: ep.id,
         title: ep.title || 'Episode',

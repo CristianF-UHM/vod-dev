@@ -4,13 +4,14 @@
  */
 const API_BASE = ''
 
-/** Main seasons → extras → specials (matches backend seasonGroupSortKey). */
+/** Main seasons → show movies → extras → specials (matches backend seasonGroupSortKey). */
 function compareSeasonGroups(a, b) {
   const key = (g) => {
     const kind = g.kind || 'season'
     const n = g.number || 0
     if (kind === 'specials') return 200000 + n
     if (kind === 'extras') return 100000 + n
+    if (kind === 'movies') return 50000 + n
     return n
   }
   return key(a) - key(b)

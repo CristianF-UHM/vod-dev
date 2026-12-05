@@ -203,6 +203,31 @@ async function ensurePoster(item, cacheDir) {
  * Generate posters for movies, series, and episodes.
  * @returns {{ generated: object[], skipped: object[] }}
  */
+/** Point catalog items at poster files already written for their ids. */
+function attachCachedPosters(catalog, cacheDir) {
+  if (!catalog || !cacheDir) return;
+  const items = [];
+  for (const movie of catalog.movies || []) items.push(movie);
+  for (const show of catalog.series || []) {
+    items.push(show);
+    for (const season of show.seasons || []) {
+      for (const ep of season.episodes || []) items.push(ep);
+    }
+  }
+  for (const item of items) {
+    if (!item?.id) continue;
+    const jpgPath = path.join(cacheDir, `${item.id}.jpg`);
+    const svgPath = path.join(cacheDir, `${item.id}.svg`);
+    if (fs.existsSync(jpgPath)) {
+      item.posterPath = jpgPath;
+      item.posterSource = 'frame';
+    } else if (fs.existsSync(svgPath)) {
+      item.posterPath = svgPath;
+      item.posterSource = 'title';
+    }
+  }
+}
+
 async function generateAllPosters(catalog, cacheDir) {
   refreshPathFromSystem();
 
@@ -235,6 +260,7 @@ async function generateAllPosters(catalog, cacheDir) {
 
 module.exports = {
   generateAllPosters,
+  attachCachedPosters,
   ensurePoster,
   writeTitleCard,
   refreshPathFromSystem,

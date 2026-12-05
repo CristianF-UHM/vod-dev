@@ -9,21 +9,41 @@ const hostLabel = typeof window !== 'undefined' ? window.location.host : ''
     />
 
     <header class="relative z-10 border-b border-white/5 bg-zinc-950/80 backdrop-blur">
-      <div class="mx-auto flex max-w-6xl items-center justify-between gap-4 px-6 py-4 sm:py-5">
-        <RouterLink to="/" class="flex items-center gap-3">
-          <span
-            class="flex h-9 w-9 items-center justify-center rounded-lg bg-rose-600 font-semibold tracking-tight"
-          >
-            V
-          </span>
-          <div>
-            <p class="text-sm font-semibold tracking-wide text-white">Lumen</p>
-            <p class="text-xs text-zinc-400">Local video on demand</p>
-          </div>
-        </RouterLink>
-        <p class="truncate text-right text-[11px] text-zinc-500 sm:text-xs">
-          Streaming via {{ hostLabel || 'LAN' }}
-        </p>
+      <div class="mx-auto flex max-w-6xl items-start justify-between gap-8 px-6 py-4 sm:py-5">
+        <div class="min-w-0">
+          <RouterLink to="/" class="flex items-center gap-3">
+            <span
+              class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-rose-600 font-semibold tracking-tight"
+            >
+              V
+            </span>
+            <div>
+              <p class="text-sm font-semibold tracking-wide text-white">Lumen</p>
+              <p class="text-xs text-zinc-400">Local video on demand</p>
+            </div>
+          </RouterLink>
+          <p class="mt-2 truncate text-[11px] text-zinc-500 sm:text-xs">
+            Streaming via {{ hostLabel || 'LAN' }}
+          </p>
+        </div>
+        <div class="text-right text-base leading-7 text-zinc-300">
+          <p>
+            Skip Seconds Shortcuts:
+            <span class="ml-2 text-lg text-white">→ ↓ →</span> +10s
+            <span class="mx-2 text-zinc-600" aria-hidden="true">·</span>
+            <span class="text-lg text-white">→ ↑ →</span> +80s
+            <span class="mx-2 text-zinc-600" aria-hidden="true">·</span>
+            <span class="text-lg text-white">← ↓ ←</span> −10s
+            <span class="mx-2 text-zinc-600" aria-hidden="true">·</span>
+            <span class="text-lg text-white">← ↑ ←</span> −80s
+          </p>
+          <p class="mt-1">
+            Skip Episode Shortcuts:
+            <span class="ml-2 text-lg text-white">→ ↓ ← →</span> Next Episode
+            <span class="mx-2 text-zinc-600" aria-hidden="true">·</span>
+            <span class="text-lg text-white">← ↓ → ←</span> Previous Episode
+          </p>
+        </div>
       </div>
     </header>
 

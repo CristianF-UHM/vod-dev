@@ -11,6 +11,8 @@ const props = defineProps({
   posterSource: { type: String, default: 'title' },
   /** true | false | 'partial' — captions availability */
   cc: { type: [Boolean, String], default: null },
+  /** true | 'partial' when Even Volume is available */
+  even: { type: [Boolean, String], default: false },
   /** e.g. ['en','jp'] */
   audioLangs: { type: Array, default: () => [] },
   /** 0–1 watch progress for Continue Watching cards */
@@ -21,6 +23,8 @@ const isLandscape = computed(() => props.posterSource === 'frame')
 const showBadges = computed(
   () =>
     (props.cc !== null && props.cc !== undefined) ||
+    props.even === true ||
+    props.even === 'partial' ||
     (props.audioLangs && props.audioLangs.length > 0)
 )
 const progressPct = computed(() => {
@@ -48,7 +52,7 @@ const progressPct = computed(() => {
         class="pointer-events-none absolute inset-0 bg-gradient-to-t from-zinc-950/90 via-transparent to-transparent opacity-80"
       />
       <div v-if="showBadges" class="absolute right-2 top-2 z-10 max-w-[calc(100%-1rem)]">
-        <MediaBadges :cc="cc" :audio-langs="audioLangs" />
+        <MediaBadges :cc="cc" :even="even" :audio-langs="audioLangs" />
       </div>
       <div
         v-if="progressPct != null && progressPct > 0"

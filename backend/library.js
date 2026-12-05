@@ -85,9 +85,13 @@ function stripReleaseNoise(raw) {
   return String(raw)
     .replace(/\[[^\]]*\]/g, ' ')
     .replace(/\([^)]*\)/g, ' ')
+    .replace(/\b(?:x264|x265|h264|h265|hevc)[-_. ]+[A-Za-z0-9]+/gi, ' ')
     .replace(RELEASE_NOISE, ' ')
     .replace(/[._-]+/g, ' ')
     .replace(/[\[\](){}]/g, ' ') // orphan brackets after partial noise strip
+    .replace(/\b\d{1,2}\s*bits?\b/gi, ' ')
+    .replace(/\bdual\s*audio\b/gi, ' ')
+    .replace(/\bdd\b/gi, ' ')
     .replace(/\b(yts|mx|rarbg|yify)\b/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -107,6 +111,22 @@ function parseTitleYear(raw) {
   }
 
   return { title: toDisplayTitle(cleaned) || stripReleaseNoise(raw) || raw, year };
+}
+
+/**
+ * Show folder names often keep the release title ("Show S01-S03+Movie 1080p …").
+ * Display name drops that. The folder itself stays put so ids and paths do not change.
+ */
+function displayShowTitle(folderName) {
+  let text = stripReleaseNoise(folderName);
+  text = text
+    .replace(/\+\s*movies?\b/gi, ' ')
+    .replace(/\bS\d{1,2}(?:\s+S\d{1,2})+\b/gi, ' ')
+    .replace(/\b\d{1,2}bits?\b/gi, ' ')
+    .replace(/\bcomplete\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return toDisplayTitle(text) || String(folderName).replace(/[._]/g, ' ').trim();
 }
 
 /** Extract SxxEyy (or NxNN / Episode N / anime _-_NN_-_) from a filename stem. */
@@ -135,6 +155,47 @@ function parseEpisodeCodes(stem) {
   }
 
   return null;
+}
+
+/** Franchise movie sitting with a show ("… Movie 01 …"), not a numbered episode. */
+function looksLikeShowMovie(stem) {
+  return /\bmovies?\b/i.test(String(stem || ''));
+}
+
+function movieNumberFromStem(stem) {
+  const m = String(stem || '').match(/\bmovies?\s*0*(\d{1,3})\b/i);
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * "Jujutsu Kaisen Movie 01 Jujutsu Kaisen 0" → "Jujutsu Kaisen 0".
+ * Drops one leading show title and the Movie NN marker; keeps the rest.
+ */
+function franchiseMovieTitle(stem) {
+  const cleaned = String(stem)
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/[._]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned || 'Movie';
+}
+
+function yearInTitle(title) {
+  const text = String(title);
+  const wrapped = text.match(/\((19|20)\d{2}\)/);
+  if (wrapped) return Number(wrapped[0].slice(1, -1));
+  const bare = text.match(/\b(19|20)\d{2}\b/);
+  return bare ? Number(bare[0]) : null;
+}
+
+function parseShowMovieTitle(stem, showTitle) {
+  let text = stripReleaseNoise(stem);
+  const show = stripReleaseNoise(showTitle);
+  if (show) {
+    text = text.replace(new RegExp(`^${escapeRegExp(show)}\\s*`, 'i'), '').trim();
+  }
+  text = text.replace(/\bmovies?\s*0*\d{1,3}\b/i, ' ').replace(/\s+/g, ' ').trim();
+  return toDisplayTitle(text) || 'Movie';
 }
 
 /** Episode display title from "Show - S01E01 - Pilot" style names. */
@@ -178,6 +239,10 @@ function classifyShowChildFolder(name) {
     return { kind: 'specials', seasonNum: 0, label: 'Specials' };
   }
 
+  if (/^movies?$/i.test(n)) {
+    return { kind: 'movies', seasonNum: 0, label: 'Movies' };
+  }
+
   // Extras Season 01 / Season 01 Extras / S01 Extras / Extras S01
   const extrasSeason =
     n.match(/^extras?\s*[-–—_]?\s*(?:season\s*)?(\d{1,2})$/i) ||
@@ -214,9 +279,10 @@ function classifyShowChildFolder(name) {
 }
 
 function seasonGroupSortKey(group) {
-  // Main seasons first (autoplay / tabs), then extras, then specials —
+  // Main seasons first, then show movies, then extras, then specials —
   // so extras never sit between Season N and Season N+1.
   if (group.kind === 'specials') return 200000 + (group.number || 0);
+  if (group.kind === 'movies') return 50000 + (group.number || 0);
   if (group.kind === 'extras') {
     // Untied "Extras" before per-season extras blocks
     if (group.number == null || group.number === 0) return 100000;
@@ -228,6 +294,26 @@ function seasonGroupSortKey(group) {
 // ---------------------------------------------------------------------------
 // 3. Filesystem walk helpers
 // ---------------------------------------------------------------------------
+
+function isEvenVolumeStem(stem) {
+  return /\.even$/i.test(String(stem || ''));
+}
+
+function stripEvenSuffix(stem) {
+  return String(stem || '').replace(/\.even$/i, '');
+}
+
+/** Folder titles keep their dots. Only a real video extension is removed. */
+function mediaTitleStem(value) {
+  const base = path.basename(String(value || '')).replace(/\.(mp4|mkv|webm|m4v|ogg)$/i, '');
+  return stripAudioLangSuffix(stripEvenSuffix(base));
+}
+
+function evenSiblingMp4(filePath) {
+  const parsed = path.parse(filePath);
+  const candidate = path.join(parsed.dir, `${parsed.name}.even.mp4`);
+  return fs.existsSync(candidate) ? candidate : null;
+}
 
 function listEntries(dir) {
   if (!fs.existsSync(dir)) return [];
@@ -244,7 +330,9 @@ function preferVideo(paths) {
   // Prefer English lang MP4, then plain .mp4, then other lang MP4s, then other containers.
   const scored = paths.map((p) => {
     const ext = path.extname(p).toLowerCase();
-    const stem = path.basename(p, ext);
+    const raw = path.basename(p, ext);
+    const even = isEvenVolumeStem(raw);
+    const stem = stripEvenSuffix(raw);
     const lang = parseAudioLangSuffix(stem);
     let score = 0;
     if (ext === '.mp4' && lang === 'en') score = 100;
@@ -254,6 +342,8 @@ function preferVideo(paths) {
     else if (ext === '.webm') score = 50;
     else if (ext === '.ogg') score = 40;
     else if (ext === '.mkv') score = 10;
+    // A finished even-volume MP4 is the file we play.
+    if (even && ext === '.mp4') score += 40;
     return { p, score };
   });
   scored.sort((a, b) => b.score - a.score);
@@ -266,9 +356,8 @@ function preferVideo(paths) {
 function listPreferredVideosInDir(dir) {
   const byStem = new Map();
   for (const videoPath of listVideosInDir(dir)) {
-    const stem = stripAudioLangSuffix(
-      path.basename(videoPath, path.extname(videoPath))
-    ).toLowerCase();
+    const base = path.basename(videoPath, path.extname(videoPath));
+    const stem = stripAudioLangSuffix(stripEvenSuffix(base)).toLowerCase();
     const existing = byStem.get(stem) || [];
     existing.push(videoPath);
     byStem.set(stem, existing);
@@ -280,7 +369,7 @@ function listPreferredVideosInDir(dir) {
 function canonicalRelPath(resourcesDir, videoPath) {
   const rel = relFrom(resourcesDir, videoPath);
   const parsed = path.parse(rel);
-  const stem = stripAudioLangSuffix(parsed.name);
+  const stem = stripAudioLangSuffix(stripEvenSuffix(parsed.name));
   return path.join(parsed.dir, `${stem}.mp4`).split(path.sep).join('/');
 }
 
@@ -302,7 +391,9 @@ function attachSubtitles(videoPath) {
  */
 function discoverAudioVariants(videoPath) {
   const dir = path.dirname(videoPath);
-  const canon = stripAudioLangSuffix(path.basename(videoPath, path.extname(videoPath)));
+  const canon = stripAudioLangSuffix(
+    stripEvenSuffix(path.basename(videoPath, path.extname(videoPath)))
+  );
   if (!fs.existsSync(dir)) return [];
 
   const explicit = [];
@@ -310,15 +401,20 @@ function discoverAudioVariants(videoPath) {
   for (const name of fs.readdirSync(dir)) {
     if (path.extname(name).toLowerCase() !== '.mp4') continue;
     if (name.toLowerCase().includes('.partial.')) continue;
-    const stem = path.basename(name, path.extname(name));
+    const rawStem = path.basename(name, path.extname(name));
+    const even = isEvenVolumeStem(rawStem);
+    const stem = stripEvenSuffix(rawStem);
     if (stripAudioLangSuffix(stem).toLowerCase() !== canon.toLowerCase()) continue;
     const lang = parseAudioLangSuffix(stem);
     const full = path.join(dir, name);
     const entry = {
       lang: lang || 'en',
+      explicit: Boolean(lang),
+      even,
       filePath: full,
       title: null,
       label: lang && LANG_LABELS[lang] ? LANG_LABELS[lang] : langLabel(lang || 'en', 0),
+      evenPath: even ? full : null,
     };
     if (lang) explicit.push(entry);
     else plain.push(entry);
@@ -332,10 +428,11 @@ function discoverAudioVariants(videoPath) {
     return rank(a) - rank(b);
   });
 
-  // One entry per language (keep first after EN-first sort)
+  // One entry per language. The .even file is the one we play.
   const byLang = new Map();
   for (const v of variants) {
-    if (!byLang.has(v.lang)) byLang.set(v.lang, v);
+    const prev = byLang.get(v.lang);
+    if (!prev || (v.even && !prev.even)) byLang.set(v.lang, v);
   }
   const unique = [...byLang.values()];
 
@@ -350,6 +447,9 @@ function discoverAudioVariants(videoPath) {
       filePath: videoPath,
       title: null,
       label: 'Default',
+      evenPath: isEvenVolumeStem(path.basename(videoPath, path.extname(videoPath)))
+        ? videoPath
+        : evenSiblingMp4(videoPath),
     },
   ];
 }
@@ -361,9 +461,7 @@ function attachAudioTracks(videoPath) {
 function movieRecord(resourcesDir, videoPath, titleHint) {
   const canonRel = canonicalRelPath(resourcesDir, videoPath);
   const id = makeId(canonRel);
-  const base =
-    titleHint ||
-    stripAudioLangSuffix(path.basename(videoPath, path.extname(videoPath)));
+  const base = mediaTitleStem(titleHint || path.basename(videoPath));
   const { title, year } = parseTitleYear(base);
   const { subtitlePath, subtitles } = attachSubtitles(videoPath);
   const audioTracks = attachAudioTracks(videoPath);
@@ -388,41 +486,62 @@ function movieRecord(resourcesDir, videoPath, titleHint) {
 function episodeRecord(resourcesDir, videoPath, showTitle, seasonHint, group = null) {
   const canonRel = canonicalRelPath(resourcesDir, videoPath);
   const id = makeId(canonRel);
-  const stem = stripAudioLangSuffix(path.basename(videoPath, path.extname(videoPath)));
+  const stem = stripAudioLangSuffix(
+    stripEvenSuffix(path.basename(videoPath, path.extname(videoPath)))
+  );
   const codes = parseEpisodeCodes(stem);
-  const kind = group?.kind || 'season';
+  let kind = group?.kind || 'season';
+  // "Movie 01" is a film. A release tag such as "S01-S03+Movie" is not,
+  // once the filename also has an episode code.
+  if (!codes && looksLikeShowMovie(stem)) kind = 'movies';
   const season =
-    kind === 'extras'
-      ? group.seasonNum != null
-        ? group.seasonNum
-        : 0
-      : codes?.season != null
-        ? codes.season
-        : seasonHint != null
-          ? seasonHint
-          : 1;
-  const episode = codes?.episode != null ? codes.episode : 1;
-  const episodeTitle = parseEpisodeTitle(stem, showTitle);
+    kind === 'movies'
+      ? 0
+      : kind === 'extras'
+        ? group.seasonNum != null
+          ? group.seasonNum
+          : 0
+        : codes?.season != null
+          ? codes.season
+          : seasonHint != null
+            ? seasonHint
+            : 1;
+  const episode =
+    kind === 'movies'
+      ? movieNumberFromStem(stem) || 1
+      : codes?.episode != null
+        ? codes.episode
+        : 1;
+  const episodeTitle =
+    kind === 'movies'
+      ? looksLikeShowMovie(stem)
+        ? parseShowMovieTitle(stem, showTitle)
+        : franchiseMovieTitle(stem)
+      : parseEpisodeTitle(stem, showTitle);
   const { subtitlePath, subtitles } = attachSubtitles(videoPath);
   const audioTracks = attachAudioTracks(videoPath);
   const defaultPath = audioTracks.find((t) => t.lang === 'en')?.filePath || videoPath;
 
   const groupLabel =
-    group?.label ||
-    (kind === 'specials'
-      ? 'Specials'
-      : kind === 'extras'
-        ? group?.seasonNum != null
-          ? `Extras Season ${String(group.seasonNum).padStart(2, '0')}`
-          : 'Extras'
-        : `Season ${String(season).padStart(2, '0')}`);
+    kind === 'movies'
+      ? 'Movies'
+      : group?.label ||
+        (kind === 'specials'
+          ? 'Specials'
+          : kind === 'extras'
+            ? group?.seasonNum != null
+              ? `Extras Season ${String(group.seasonNum).padStart(2, '0')}`
+              : 'Extras'
+            : `Season ${String(season).padStart(2, '0')}`);
 
   const listGroup =
-    kind === 'extras'
-      ? `extras:${group?.seasonNum != null ? group.seasonNum : 'all'}`
-      : kind === 'specials'
-        ? 'specials:0'
-        : `season:${season}`;
+    kind === 'movies'
+      ? 'movies:0'
+      : kind === 'extras'
+        ? `extras:${group?.seasonNum != null ? group.seasonNum : 'all'}`
+        : kind === 'specials'
+          ? 'specials:0'
+          : `season:${season}`;
 
   return {
     id,
@@ -443,6 +562,11 @@ function episodeRecord(resourcesDir, videoPath, showTitle, seasonHint, group = n
     posterPath: null,
     metadata: emptyMetadata(),
   };
+}
+
+function itemHasEven(item) {
+  const list = Array.isArray(item?.audioTracks) ? item.audioTracks : [];
+  return list.some((track) => (track.lang || 'en') === 'en' && track.evenPath);
 }
 
 function itemHasSubtitles(item) {
@@ -495,6 +619,7 @@ function scanSeries(resourcesDir) {
     if (!showEntry.isDirectory() || showEntry.name.startsWith('.')) continue;
 
     const showTitle = showEntry.name.replace(/[._]/g, ' ').trim();
+    const displayTitle = displayShowTitle(showTitle);
     const showDir = path.join(tvDir, showEntry.name);
     const episodes = [];
 
@@ -542,7 +667,7 @@ function scanSeries(resourcesDir) {
       if (!child.isFile() || !isVideoFile(child.name)) continue;
       const full = path.join(showDir, child.name);
       const stem = stripAudioLangSuffix(
-        path.basename(child.name, path.extname(child.name))
+        stripEvenSuffix(path.basename(child.name, path.extname(child.name)))
       ).toLowerCase();
       const group = looseByStem.get(stem) || [];
       group.push(full);
@@ -565,6 +690,17 @@ function scanSeries(resourcesDir) {
 
     // One row per SxxExx in main seasons; extras/specials dedupe by path
     const deduped = dedupeEpisodesByNumber(episodes);
+    const unnumberedMovies = deduped.filter(
+      (ep) => ep.groupKind === 'movies' && !movieNumberFromStem(path.basename(ep.videoPath || ''))
+    );
+    unnumberedMovies.sort((a, b) => {
+      const yearA = yearInTitle(a.title) ?? 9999;
+      const yearB = yearInTitle(b.title) ?? 9999;
+      return yearA - yearB || a.title.localeCompare(b.title);
+    });
+    unnumberedMovies.forEach((ep, index) => {
+      ep.episode = index + 1;
+    });
     deduped.sort((a, b) => a.season - b.season || a.episode - b.episode || a.title.localeCompare(b.title));
 
     const seasonsMap = new Map();
@@ -596,7 +732,7 @@ function scanSeries(resourcesDir) {
     seriesList.push({
       id: seriesId,
       type: 'series',
-      title: showTitle,
+      title: displayTitle,
       seasons,
       posterSource: 'title',
       posterPath: null,
@@ -615,7 +751,8 @@ function episodeQuality(ep) {
   if (ep.title && !/^episode$/i.test(ep.title)) score += 5;
   if (itemHasSubtitles(ep)) score += 3;
   const base = path.basename(ep.videoPath || '');
-  if (/\.en\.mp4$/i.test(base)) score += 4;
+  if (/\.even\.mp4$/i.test(base)) score += 6;
+  if (/\.en\.(even\.)?mp4$/i.test(base)) score += 4;
   else if (/\.mp4$/i.test(base)) score += 2;
   return score;
 }
@@ -624,7 +761,7 @@ function dedupeEpisodesByNumber(episodes) {
   const byKey = new Map();
   for (const ep of episodes) {
     const key =
-      ep.groupKind === 'extras' || ep.groupKind === 'specials'
+      ep.groupKind === 'extras' || ep.groupKind === 'specials' || ep.groupKind === 'movies'
         ? `path:${ep.relPath}`
         : `${ep.listGroup || 'season'}:${ep.season}:${ep.episode}`;
     const prev = byKey.get(key);
@@ -641,6 +778,7 @@ function scanFlatMovies(resourcesDir) {
     if (entry.name.startsWith('.')) continue;
     if (entry.name === 'Movies' || entry.name === 'TV') continue;
     if (!entry.isFile() || !isVideoFile(entry.name)) continue;
+    if (isEvenVolumeStem(path.basename(entry.name, path.extname(entry.name)))) continue;
     movies.push(movieRecord(resourcesDir, path.join(resourcesDir, entry.name), entry.name));
   }
   return movies;
@@ -708,6 +846,7 @@ function publicAudioTracks(item) {
       lang,
       title: t.title || null,
       label: t.label || 'Audio',
+      even: Boolean(t.evenPath),
       url: `/video/${item.id}?audio=${encodeURIComponent(lang)}`,
     };
   });
@@ -728,8 +867,8 @@ function publicAudioLangs(item) {
   return langs.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
 }
 
-/** Resolve which file to stream for ?audio=en|ja */
-function resolvePlayablePath(item, audioQuery) {
+/** Resolve which file to stream for ?audio=en|ja and ?even=1 */
+function resolvePlayablePath(item, audioQuery, evenQuery) {
   if (!item) return null;
   const tracks = Array.isArray(item.audioTracks) ? item.audioTracks : [];
   const wanted = normalizeLang(audioQuery) || 'en';
@@ -737,6 +876,16 @@ function resolvePlayablePath(item, audioQuery) {
     tracks.find((t) => t.lang === wanted) ||
     tracks.find((t) => t.lang === 'en') ||
     tracks[0];
+  const useEven = String(evenQuery || '') === '1' || evenQuery === true;
+  if (
+    useEven &&
+    hit &&
+    (hit.lang === 'en' || hit.lang == null) &&
+    hit.evenPath &&
+    fs.existsSync(hit.evenPath)
+  ) {
+    return hit.evenPath;
+  }
   if (hit?.filePath && fs.existsSync(hit.filePath)) return hit.filePath;
   return item.videoPath || null;
 }
@@ -750,6 +899,7 @@ function publicMovie(movie) {
     title: movie.title,
     year: movie.year,
     hasSubtitles: itemHasSubtitles(movie),
+    hasEven: itemHasEven(movie),
     subtitles,
     audioTracks,
     audioLangs: publicAudioLangs(movie),
@@ -769,6 +919,7 @@ function publicEpisode(ep) {
     season: ep.season,
     episode: ep.episode,
     hasSubtitles: itemHasSubtitles(ep),
+    hasEven: itemHasEven(ep),
     subtitles,
     audioTracks,
     audioLangs: publicAudioLangs(ep),
@@ -784,6 +935,9 @@ function publicSeriesSummary(show) {
   const withSubs = episodes.filter((ep) => itemHasSubtitles(ep)).length;
   const hasSubtitles = episodeCount > 0 && withSubs === episodeCount;
   const hasPartialSubtitles = withSubs > 0 && withSubs < episodeCount;
+  const withEven = episodes.filter((ep) => itemHasEven(ep)).length;
+  const hasEven = episodeCount > 0 && withEven === episodeCount;
+  const hasPartialEven = withEven > 0 && withEven < episodeCount;
   const langSet = new Set();
   for (const ep of episodes) {
     for (const lang of publicAudioLangs(ep)) langSet.add(lang);
@@ -801,6 +955,9 @@ function publicSeriesSummary(show) {
     hasSubtitles,
     hasPartialSubtitles,
     subtitleCoverage: hasSubtitles ? 'all' : hasPartialSubtitles ? 'partial' : 'none',
+    hasEven,
+    hasPartialEven,
+    evenCoverage: hasEven ? 'all' : hasPartialEven ? 'partial' : 'none',
     audioLangs,
     posterUrl: posterUrlFor(show),
     posterSource: show.posterSource,
@@ -821,9 +978,11 @@ function publicSeriesDetail(show) {
           ? s.number
             ? `Extras Season ${String(s.number).padStart(2, '0')}`
             : 'Extras'
-          : s.number === 0
-            ? 'Specials'
-            : `Season ${String(s.number).padStart(2, '0')}`),
+          : s.kind === 'movies'
+            ? 'Movies'
+            : s.number === 0
+              ? 'Specials'
+              : `Season ${String(s.number).padStart(2, '0')}`),
       episodes: s.episodes.map((ep) => ({
         ...publicEpisode(ep),
         groupKind: ep.groupKind || s.kind || 'season',
@@ -870,6 +1029,7 @@ function publicPlayable(catalog, id) {
 
   return {
     ...publicEpisode(item),
+    groupKind: item.groupKind || 'season',
     seriesId,
     seriesTitle,
   };
@@ -988,6 +1148,7 @@ module.exports = {
   parseEpisodeTitle,
   parseSeasonFolder,
   toDisplayTitle,
+  displayShowTitle,
   stripReleaseNoise,
   listPreferredVideosInDir,
 };

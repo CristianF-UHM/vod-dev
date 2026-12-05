@@ -4,13 +4,14 @@
  */
 const API_BASE = ''
 
-/** Main seasons → extras → specials (matches backend seasonGroupSortKey). */
+/** Main seasons → show movies → extras → specials (matches backend seasonGroupSortKey). */
 function compareSeasonGroups(a, b) {
   const key = (g) => {
     const kind = g.kind || 'season'
     const n = g.number || 0
     if (kind === 'specials') return 200000 + n
     if (kind === 'extras') return 100000 + n
+    if (kind === 'movies') return 50000 + n
     return n
   }
   return key(a) - key(b)
@@ -97,9 +98,12 @@ export async function fetchItem(id) {
   return withNormalizedPosters(await res.json())
 }
 
-export function videoUrl(id, audio) {
-  if (audio) return `${API_BASE}/video/${id}?audio=${encodeURIComponent(audio)}`
-  return `${API_BASE}/video/${id}`
+export function videoUrl(id, audio, even) {
+  const params = new URLSearchParams()
+  if (audio) params.set('audio', audio)
+  if (even) params.set('even', '1')
+  const query = params.toString()
+  return query ? `${API_BASE}/video/${id}?${query}` : `${API_BASE}/video/${id}`
 }
 
 export function subtitleUrl(id, track) {

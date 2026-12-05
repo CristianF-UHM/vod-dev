@@ -1,0 +1,14 @@
+---
+description: Long-running processes must run in a visible IDE terminal tab the user can stop
+alwaysApply: true
+---
+
+# Visible terminals
+
+The user must be able to see and stop anything that keeps running. A process with no IDE terminal tab is not allowed.
+
+- Run long-running work in a **visible terminal tab**: dev servers, transcodes, ffmpeg, watchers, and queues. The user should be able to select that tab and terminate it.
+- Do **not** detach those processes. No `Start-Process`, `nohup`, hidden background jobs, or a second server left alive after the tab that started it is closed.
+- Before starting a server or queue, check whether one is already running. Do not start another copy beside it.
+- One-shot commands (git, probes, status checks) may use the agent shell. If one of those keeps running, stop it or move it into a visible tab.
+- If a leftover process from an earlier run is still alive and has no tab, stop that process and say so. Do not leave it encoding or serving in the background.

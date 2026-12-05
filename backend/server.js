@@ -35,8 +35,9 @@ const {
   resolvePlayablePath,
   isPathInside,
 } = require('./library');
-const { generateAllPosters, ensurePoster } = require('./posters');
+const { generateAllPosters, ensurePoster, attachCachedPosters } = require('./posters');
 const { createRemuxQueue, listMkvRecursive } = require('./remux');
+const { levelPlaybackFiles } = require('./levelVolume');
 const { ensureSubtitlesForVideo, ensureSubtitlesInDir } = require('./extractSubs');
 const { createProgressStore } = require('./progress');
 const { flattenVtt } = require('./vttLayout');
@@ -163,8 +164,13 @@ async function onRemuxFileReady({ mkvPath, mp4Path, outputs }) {
       console.warn(`Poster after remux failed (${updated.id}): ${err.message || err}`);
     }
   } else {
+    // New file (show movie, just-organized special) was not in the last scan.
+    catalog = buildCatalog(RESOURCES_DIR);
+    const added = applyRemuxToCatalog(catalog, { mkvPath, mp4Path: primary, outputs });
     console.log(
-      `Remux ready (not in catalog yet): ${path.relative(RESOURCES_DIR, primary || mkvPath)}`
+      added
+        ? `Remux ready (catalog refreshed): ${path.relative(RESOURCES_DIR, mkvPath)} id ${added.id}`
+        : `Remux ready (not in catalog yet): ${path.relative(RESOURCES_DIR, primary || mkvPath)}`
     );
   }
 }
@@ -241,10 +247,29 @@ async function runBackgroundBoot() {
     }
   } catch (err) {
     console.warn('Poster generation warning:', err.message || err);
+  }
+
+  try {
+    await remuxQueue.whenIdle();
+    const volume = await levelPlaybackFiles(RESOURCES_DIR, {
+      onReplaced() {
+        catalog = buildCatalog(RESOURCES_DIR);
+        attachCachedPosters(catalog, POSTER_CACHE_DIR);
+      },
+    });
+    if (!volume.missingTool) {
+      console.log(
+        `Even volume: leveled ${volume.leveled}, failed ${volume.failed}, already done ${volume.skipped}`
+      );
+    }
+    catalog = buildCatalog(RESOURCES_DIR);
+    attachCachedPosters(catalog, POSTER_CACHE_DIR);
+  } catch (err) {
+    console.warn(`Even volume warning: ${err.message || err}`);
   } finally {
     backgroundBoot = false;
     catalog.lastUpdated = Date.now();
-    console.log('Background boot finished (subs / remux queue / posters).');
+    console.log('Background boot finished (subs / remux queue / posters / even volume).');
   }
 }
 
@@ -325,10 +350,11 @@ app.get('/library/items/:id', (req, res) => {
 /**
  * GET /video/:id — progressive download with HTTP Range support.
  * Optional ?audio=en|ja selects a per-language MP4 copy.
+ * Optional ?even=1 plays the English .even.mp4 sibling when it exists.
  */
 app.get('/video/:id', (req, res) => {
   const item = getPlayable(catalog, req.params.id);
-  const filePath = resolvePlayablePath(item, req.query.audio);
+  const filePath = resolvePlayablePath(item, req.query.audio, req.query.even);
   if (!item || !assertUnderResources(filePath)) {
     return res.status(404).json({
       error: 'No video found for that id. Check /library for available items.',

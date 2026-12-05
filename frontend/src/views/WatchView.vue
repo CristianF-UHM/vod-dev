@@ -103,6 +103,9 @@ async function restoreFullscreenIfNeeded() {
   }
 }
 
+const evenAvailable = computed(() =>
+  audioTracks.value.some((track) => track.lang === 'en' && track.even)
+)
 const stream = computed(() =>
   videoUrl(props.id, audioTracks.value.length > 1 ? selectedAudioLang.value : null)
 )
@@ -287,7 +290,10 @@ async function resolveMeta({ autoStart = false } = {}) {
     if (item.type === 'episode') {
       const s = String(item.season).padStart(2, '0')
       const e = String(item.episode).padStart(2, '0')
-      title.value = `${item.seriesTitle || 'Show'} · S${s}E${e} · ${item.title}`
+      title.value =
+        item.groupKind === 'movies'
+          ? `${item.seriesTitle || 'Show'} · ${item.title}`
+          : `${item.seriesTitle || 'Show'} · S${s}E${e} · ${item.title}`
       backTo.value = item.seriesId
         ? { name: 'show', params: { id: item.seriesId } }
         : { name: 'library' }
@@ -322,7 +328,12 @@ function onVisibilityPersist() {
 
 onMounted(() => {
   resolveMeta({ autoStart: Boolean(readPlaylist()) })
-  stopRemoteSeek = enableRemoteSeek(() => playerRef.value)
+  stopRemoteSeek = enableRemoteSeek(() => playerRef.value, {
+    onEpisode(which) {
+      if (which === 'next') goNext()
+      else goEpisode(prevId.value)
+    },
+  })
   window.addEventListener('pagehide', onVisibilityPersist)
   document.addEventListener('visibilitychange', onVisibilityPersist)
 })
@@ -485,17 +496,32 @@ function onPlayerPause() {
         {{ title }}
       </h1>
       <p class="mb-4 flex flex-wrap items-center gap-2 text-sm text-zinc-400">
-        <MediaBadges :cc="hasSubtitles" :audio-langs="audioLangs" />
+        <MediaBadges :cc="hasSubtitles" :even="evenAvailable" :audio-langs="audioLangs" />
         <span v-if="!hasSubtitles" class="text-zinc-500">
           No captions — add a matching .srt next to the video and restart the backend
         </span>
       </p>
 
-      <div
-        v-if="itemType === 'episode'"
-        class="mb-6 flex flex-wrap items-center gap-2"
-      >
+      <div class="mb-6 flex flex-wrap items-center gap-2">
         <button
+          type="button"
+          class="inline-flex items-center rounded border px-2 py-1 text-[10px] font-semibold uppercase tracking-wider"
+          :class="
+            evenAvailable
+              ? 'border-amber-500/40 bg-amber-500/15 text-amber-200'
+              : 'border-zinc-600/50 bg-zinc-800/80 text-zinc-500'
+          "
+          :aria-pressed="evenAvailable"
+          :title="
+            evenAvailable
+              ? 'Even Volume is the audio in this file'
+              : 'Even Volume did not finish for this video'
+          "
+        >
+          Even Volume {{ evenAvailable ? 'On' : 'Off' }}
+        </button>
+        <button
+          v-if="itemType === 'episode'"
           type="button"
           class="inline-flex items-center rounded border px-2 py-1 text-[10px] font-semibold uppercase tracking-wider transition"
           :class="
@@ -508,6 +534,7 @@ function onPlayerPause() {
           Autoplay Next {{ autoplayNext ? 'On' : 'Off' }}
         </button>
         <button
+          v-if="itemType === 'episode'"
           type="button"
           class="inline-flex items-center gap-1.5 rounded border px-2 py-1 text-[10px] font-semibold uppercase tracking-wider transition"
           :class="
@@ -525,7 +552,7 @@ function onPlayerPause() {
           Shuffle {{ shuffleOn ? 'On' : 'Off' }}
         </button>
         <button
-          v-if="canEditQueue || queueHint"
+          v-if="itemType === 'episode' && (canEditQueue || queueHint)"
           type="button"
           class="inline-flex items-center gap-1.5 rounded border px-2 py-1 text-[10px] font-semibold uppercase tracking-wider transition"
           :class="

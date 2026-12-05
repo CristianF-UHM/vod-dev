@@ -76,6 +76,7 @@ onMounted(async () => {
           <span>Local file</span>
           <MediaBadges
             :cc="Boolean(movie.hasSubtitles)"
+            :even="Boolean(movie.hasEven)"
             :audio-langs="movie.audioLangs || []"
           />
           <span v-if="!movie.hasSubtitles" class="text-zinc-500">

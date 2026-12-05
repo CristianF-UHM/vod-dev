@@ -1,17 +1,29 @@
 /**
  * Seek while a video is playing.
  *
- * Keyboard (always): ArrowLeft / ArrowRight
+ * Keyboard (desktop): ArrowLeft / ArrowRight
  *   2 presses in a burst → ±10s
  *   4 presses in a burst → ±80s (1:20)
  *
- * TV D-pad (TV only): mousemove with |dx| === 20 (dy ≈ 0), same burst rules.
- * Continuous hold/drag moves are ignored.
+ * TV D-pad (also listened for when the set does not look like a TV,
+ * because some sets only send this pointer step):
+ *   Right/Left, Down, Right/Left → ±10s, on the third press
+ *   Right/Left, Up, Right/Left → ±80s (1:20), on the third press
+ *   Right, Down, Left, Right → next episode, on the fourth press
+ *   Left, Down, Right, Left → previous episode, on the fourth press
+ *   A gap of 1s before the pattern finishes resets it and does not seek.
+ *   One click is one mousemove. movementX/movementY is ±20.
+ *   The client position only changes by about ±16, so that number is ignored.
+ *   Positive movementY is down, negative is up. A lone press does not seek.
  */
 
-const DPAD_STEP = 20
-/** Tight — reject anything that isn't a single D-pad tick. */
-const DPAD_TOLERANCE = 2
+const DPAD_MIN = 18
+const DPAD_MAX = 22
+/** The axis that did not move must stay inside this. */
+const DPAD_CROSS = 4
+const TV_STEP_MS = 1000
+const TV_BURST_MS = 100
+
 /** Wait for more taps before committing (slow double/quad presses). */
 const BURST_IDLE_MS = 900
 /**
@@ -55,23 +67,139 @@ export function isLikelyTv() {
   return false
 }
 
-function near(v, target) {
-  return Math.abs(v - target) <= DPAD_TOLERANCE
-}
-
-function nearZero(v) {
-  return Math.abs(v) <= DPAD_TOLERANCE
+/**
+ * One D-pad tick. Horizontal or vertical only; diagonals do not count.
+ * @returns {'left'|'right'|'up'|'down'|null}
+ */
+export function dpadStep(dx, dy) {
+  const ax = Math.abs(dx)
+  const ay = Math.abs(dy)
+  if (ax >= DPAD_MIN && ax <= DPAD_MAX && ay <= DPAD_CROSS) {
+    return dx > 0 ? 'right' : 'left'
+  }
+  if (ay >= DPAD_MIN && ay <= DPAD_MAX && ax <= DPAD_CROSS) {
+    return dy > 0 ? 'down' : 'up'
+  }
+  return null
 }
 
 /**
- * Only exact ±20px horizontal D-pad ticks.
- * @returns {'left'|'right'|null}
+ * TV seek sequence. `onCommit` receives signed seconds (+ forward).
+ * `timing.onEpisode` receives 'next' or 'prev' for the four-press episode change.
+ * @param {(deltaSeconds: number) => void} onCommit
+ * @param {{ windowMs?: number, burstMs?: number, now?: () => number, schedule?: (fn: () => void, ms: number) => unknown, cancel?: (id: unknown) => void, onEpisode?: (which: 'next'|'prev') => void }} [timing]
  */
-function horizontalDirFromDelta(dx, dy) {
-  const ax = Math.abs(dx)
-  const ay = Math.abs(dy)
-  if (near(ax, DPAD_STEP) && nearZero(dy)) return dx > 0 ? 'right' : 'left'
-  return null
+export function createTvSeekController(onCommit, timing = {}) {
+  const windowMs = timing.windowMs ?? TV_STEP_MS
+  const burstMs = timing.burstMs ?? TV_BURST_MS
+  const onEpisode = timing.onEpisode || (() => {})
+  const nowFn = timing.now ?? (() => Date.now())
+  const schedule = timing.schedule ?? ((fn, ms) => setTimeout(fn, ms))
+  const cancel = timing.cancel ?? ((id) => clearTimeout(id))
+
+  /** @type {'left'|'right'|null} */
+  let dir = null
+  /** @type {'short'|'long'|null} */
+  let size = null
+  /** @type {'idle'|'expectV'|'expectH'|'expectReturn'} */
+  let phase = 'idle'
+  /** @type {unknown} */
+  let timer = null
+  /** @type {'left'|'right'|'up'|'down'|null} */
+  let burstDir = null
+  let burstUntil = 0
+
+  function reset() {
+    dir = null
+    size = null
+    phase = 'idle'
+    burstDir = null
+    burstUntil = 0
+    if (timer != null) {
+      cancel(timer)
+      timer = null
+    }
+  }
+
+  function arm() {
+    if (timer != null) cancel(timer)
+    const id = schedule(() => {
+      if (timer !== id) return
+      timer = null
+      reset()
+    }, windowMs)
+    timer = id
+  }
+
+  function beginBurst(step, now) {
+    burstDir = step
+    burstUntil = now + burstMs
+  }
+
+  /**
+   * @param {'left'|'right'|'up'|'down'} step
+   * @param {number} [at]
+   */
+  function push(step, at) {
+    const now = at ?? nowFn()
+    if (burstDir === step && now < burstUntil) return
+
+    if (phase === 'expectReturn') {
+      if ((step === 'left' || step === 'right') && step === dir) {
+        const which = dir === 'right' ? 'next' : 'prev'
+        reset()
+        onEpisode(which)
+        return
+      }
+      if (step === 'up' || step === 'down') {
+        reset()
+        return
+      }
+    }
+
+    if (step === 'up' || step === 'down') {
+      if (phase !== 'expectV' || !dir) return
+      beginBurst(step, now)
+      size = step === 'up' ? 'long' : 'short'
+      phase = 'expectH'
+      arm()
+      return
+    }
+
+    if (step !== 'left' && step !== 'right') return
+
+    if (phase === 'expectH' && step === dir && size) {
+      const magnitude = size === 'long' ? SEEK_LONG : SEEK_SHORT
+      const delta = dir === 'right' ? magnitude : -magnitude
+      reset()
+      onCommit(delta)
+      return
+    }
+
+    // Right, Down, Left waits for Right to play the next episode.
+    // Left, Down, Right waits for Left to go back one.
+    if (
+      phase === 'expectH' &&
+      size === 'short' &&
+      dir &&
+      step === (dir === 'right' ? 'left' : 'right')
+    ) {
+      beginBurst(step, now)
+      phase = 'expectReturn'
+      arm()
+      return
+    }
+
+    // Idle, the opposite direction, or a repeated direction while waiting
+    // for Up or Down: this press starts the command over.
+    beginBurst(step, now)
+    dir = step
+    size = null
+    phase = 'expectV'
+    arm()
+  }
+
+  return { push, stop: reset }
 }
 
 function seekVideo(video, seconds) {
@@ -116,9 +244,10 @@ function showSeekToast(delta) {
 
 /**
  * @param {() => HTMLVideoElement | null | undefined} getVideo
+ * @param {{ onEpisode?: (which: 'next'|'prev') => void }} [hooks]
  * @returns {() => void} stop
  */
-export function enableRemoteSeek(getVideo) {
+export function enableRemoteSeek(getVideo, hooks = {}) {
   let burstDir = null
   let burstCount = 0
   let burstTimer = null
@@ -196,54 +325,47 @@ export function enableRemoteSeek(getVideo) {
     noteTap(e.key === 'ArrowRight' ? 'right' : 'left')
   }
 
-  let lastX = null
-  let lastY = null
+  const tvSeek = createTvSeekController(
+    (delta) => {
+      const video = getVideo?.()
+      if (!video || video.paused || video.ended) return
+      seekVideo(video, delta)
+    },
+    {
+      onEpisode(which) {
+        const video = getVideo?.()
+        if (!video || video.paused || video.ended) return
+        hooks.onEpisode?.(which)
+      },
+    },
+  )
 
   function onMove(e) {
-    const x = e.clientX
-    const y = e.clientY
-    if (lastX == null || lastY == null) {
-      lastX = x
-      lastY = y
-      return
-    }
-
-    const dx = x - lastX
-    const dy = y - lastY
-    lastX = x
-    lastY = y
-
+    const dx = e.movementX || 0
+    const dy = e.movementY || 0
     if (dx === 0 && dy === 0) return
+
+    const step = dpadStep(dx, dy)
+    if (!step) return
 
     const video = getVideo?.()
     if (!video || video.paused || video.ended) {
-      resetBurst()
+      tvSeek.stop()
       return
     }
 
-    const dir = horizontalDirFromDelta(dx, dy)
-    if (!dir) {
-      if (Math.abs(dx) > DPAD_TOLERANCE || Math.abs(dy) > DPAD_TOLERANCE) {
-        resetBurst()
-      }
-      return
-    }
-
-    noteTap(dir)
+    tvSeek.push(step)
   }
 
-  document.addEventListener('keydown', onKeyDown, true)
-
-  const tv = isLikelyTv()
-  if (tv) {
-    document.addEventListener('mousemove', onMove, { capture: true, passive: true })
+  document.addEventListener('mousemove', onMove, { capture: true, passive: true })
+  if (!isLikelyTv()) {
+    document.addEventListener('keydown', onKeyDown, true)
   }
 
   return () => {
     document.removeEventListener('keydown', onKeyDown, true)
-    if (tv) document.removeEventListener('mousemove', onMove, true)
+    document.removeEventListener('mousemove', onMove, true)
     resetBurst()
-    lastX = null
-    lastY = null
+    tvSeek.stop()
   }
 }

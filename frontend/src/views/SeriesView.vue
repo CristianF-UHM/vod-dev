@@ -213,44 +213,55 @@ function playEpisode(ep) {
                     ? 'partial'
                     : false
               "
+              :even="
+                show.hasEven
+                  ? true
+                  : show.hasPartialEven || show.evenCoverage === 'partial'
+                    ? 'partial'
+                    : false
+              "
               :audio-langs="show.audioLangs || []"
             />
           </p>
-          <div class="mt-6 flex flex-wrap gap-3">
-            <button
-              v-if="continueRow"
-              type="button"
-              class="rounded-lg border border-rose-500/40 bg-rose-500/15 px-4 py-2 text-sm font-medium text-rose-100 transition hover:bg-rose-500/25"
-              @click="continueWatching"
-            >
-              Continue
-              <span v-if="continueRow.subtitle" class="ml-1 font-normal text-rose-200/70">
-                {{ continueRow.subtitle }}
-              </span>
-            </button>
-            <button
-              type="button"
-              class="rounded-lg border px-4 py-2 text-sm font-medium transition disabled:opacity-40"
-              :class="
-                continueRow
-                  ? 'border-white/15 bg-zinc-900 text-zinc-200 hover:border-white/30 hover:text-white'
-                  : 'border-rose-500/40 bg-rose-500/15 text-rose-100 hover:bg-rose-500/25'
-              "
-              :disabled="!episodes.length"
-              @click="playFromSeason"
-            >
-              {{ continueRow ? 'Play season' : 'Play' }}
-            </button>
-            <button
-              type="button"
-              class="rounded-lg border border-white/15 bg-zinc-900 px-4 py-2 text-sm font-medium text-zinc-200 transition hover:border-white/30 hover:text-white disabled:opacity-40"
-              :disabled="allEpisodeIds.length < 2"
-              @click="shuffleAll"
-            >
-              Shuffle
-            </button>
-          </div>
         </div>
+      </div>
+
+      <div class="mb-8 flex flex-wrap items-center gap-3">
+        <button
+          v-if="continueRow"
+          type="button"
+          class="inline-flex items-center gap-3 rounded-xl bg-rose-600 px-6 py-3.5 text-base font-semibold text-white shadow-lg shadow-rose-950/50 transition hover:bg-rose-500"
+          @click="continueWatching"
+        >
+          <svg class="h-5 w-5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M8 5.14v13.72L19 12 8 5.14z" />
+          </svg>
+          Continue
+          <span v-if="continueRow.subtitle" class="font-medium text-rose-100">
+            {{ continueRow.subtitle }}
+          </span>
+        </button>
+        <button
+          type="button"
+          class="rounded-lg border px-4 py-2 text-sm font-medium transition disabled:opacity-40"
+          :class="
+            continueRow
+              ? 'border-white/15 bg-zinc-900 text-zinc-200 hover:border-white/30 hover:text-white'
+              : 'border-rose-500/40 bg-rose-500/15 text-rose-100 hover:bg-rose-500/25'
+          "
+          :disabled="!episodes.length"
+          @click="playFromSeason"
+        >
+          {{ continueRow ? 'Play season' : 'Play' }}
+        </button>
+        <button
+          type="button"
+          class="rounded-lg border border-white/15 bg-zinc-900 px-4 py-2 text-sm font-medium text-zinc-200 transition hover:border-white/30 hover:text-white disabled:opacity-40"
+          :disabled="allEpisodeIds.length < 2"
+          @click="shuffleAll"
+        >
+          Shuffle
+        </button>
       </div>
 
       <div v-if="seasons.length > 1" class="mb-6 flex flex-wrap gap-2">
@@ -325,6 +336,7 @@ function playEpisode(ep) {
             </div>
             <MediaBadges
               :cc="Boolean(ep.hasSubtitles)"
+              :even="Boolean(ep.hasEven)"
               :audio-langs="ep.audioLangs || []"
             />
             <span

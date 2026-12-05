@@ -12,7 +12,8 @@
  *   4. When a new series is ingested, pull title-matched Movies/ entries
  *      into TV/{Series}/Specials/ (franchise merge, e.g. JJK movie → show)
  *
- * Already-organized trees under Movies/ and TV/ are left alone (except merge pulls).
+ * Already-organized trees under Movies/ and TV/ are left alone (except merge pulls
+ * and moving a loose English .even.mp4 beside its video).
  */
 
 const fs = require('fs');
@@ -23,8 +24,10 @@ const {
   parseEpisodeCodes,
   parseEpisodeTitle,
   toDisplayTitle,
+  displayShowTitle,
   stripReleaseNoise,
 } = require('./library');
+const { stripAudioLangSuffix, parseAudioLangSuffix } = require('./extractSubs');
 const { normalizeStem, overlapScore } = require('./srtToVtt');
 
 const RESERVED_ROOT_DIRS = new Set(['Movies', 'TV', 'inbox', '.cache']);
@@ -63,10 +66,16 @@ function fileSize(filePath) {
   }
 }
 
+/** Leveled English copy: "Show.en.even.mp4" or "Show.even.mp4". Not a new title. */
+function isEvenVolumeFile(filePath) {
+  return /\.even$/i.test(path.basename(filePath, path.extname(filePath)));
+}
+
 /** A file we will actually shelve: known container, not a partial, not a sample. */
 function isIngestVideo(filePath) {
   const base = path.basename(filePath).toLowerCase();
   if (base.includes('.partial.')) return false;
+  if (isEvenVolumeFile(filePath)) return false;
   const ext = path.extname(base);
   if (!Object.prototype.hasOwnProperty.call(INGEST_RANK, ext)) return false;
   return fileSize(filePath) >= MIN_VIDEO_BYTES;
@@ -94,10 +103,22 @@ function pickBestVideo(dir) {
   return videos[0] || null;
 }
 
+/** S00 / S99 live outside the season run. A high episode number inside a real season stays there. */
+function isBonusEpisode(codes) {
+  if (!codes) return false;
+  if (codes.season === 0 || codes.season >= 90) return true;
+  if (codes.episode === 0) return true;
+  return false;
+}
+
 function seasonNumberFromName(name) {
-  const m = String(name).match(/season\s*(\d{1,2})/i) || String(name).match(/^s(\d{1,2})$/i);
-  if (m) return Number(m[1]);
-  if (/^specials?$/i.test(name)) return 0;
+  const text = String(name);
+  const seasonWord = text.match(/season\s*(\d{1,2})/i);
+  if (seasonWord) return Number(seasonWord[1]);
+  if (/^specials?$/i.test(text.trim())) return 0;
+  // "Show S01 2019" is a season. "S01E02" is an episode filename, not a folder season.
+  const short = text.match(/(?:^|[^A-Za-z0-9])S(\d{1,2})(?!E\d)/i);
+  if (short) return Number(short[1]);
   return null;
 }
 
@@ -368,31 +389,62 @@ function planDestination(videoPath, resourcesDir) {
   };
 }
 
+function cleanedMediaTitle(raw) {
+  const { title, year } = parseTitleYear(raw);
+  if (!title) return '';
+  return sanitizeName(year ? `${title} (${year})` : title);
+}
+
+/** Prefer the video's own title. A code-like filename (HP4, "video") keeps the folder name. */
+function titleFromFileOrFolder(fileStem, folderName) {
+  const fromFile = cleanedMediaTitle(fileStem);
+  const generic =
+    !fromFile ||
+    fromFile.length < 4 ||
+    /^(movie|video|sample|title)( \(\d{4}\))?$/i.test(fromFile);
+  if (!generic) return fromFile;
+  return cleanedMediaTitle(folderName) || movieNameFromFolder(folderName) || fromFile;
+}
+
+function planShowMovie(showTitle, displayName, videoPath, resourcesDir, subtitleRoot) {
+  const ext = path.extname(videoPath);
+  const dir = path.join(resourcesDir, 'TV', showTitle, 'Movies');
+  return {
+    type: 'movie',
+    dir,
+    videoDest: path.join(dir, displayName + ext),
+    label: `TV/${showTitle}/Movies/${displayName}${ext}`,
+    showTitle: null,
+    subtitleRoot: subtitleRoot || path.dirname(videoPath),
+  };
+}
+
 /**
  * Plan destination for a video inside an unorganized root folder.
- * Depth under resources/: 1 = movie file at root (handled elsewhere);
- * depth 2+ → TV with series title = first path segment.
- *
- * Flat movie folders (only direct videos, no season/episode signals) stay movies.
+ * Pass insideSeries when the root is a show (season folders or episode codes),
+ * so a film keeps its own filename instead of inheriting the collection folder.
  */
-function planUnorganizedDirVideo(videoPath, rootDir, resourcesDir) {
+function planUnorganizedDirVideo(videoPath, rootDir, resourcesDir, opts = {}) {
   const seriesRaw = path.basename(rootDir);
-  const showTitle = sanitizeName(seriesRaw.replace(/[._]/g, ' ')) || seriesRaw;
+  const showTitle =
+    sanitizeName(displayShowTitle(seriesRaw)) ||
+    sanitizeName(seriesRaw.replace(/[._]/g, ' ')) ||
+    seriesRaw;
   const relToRoot = path.relative(rootDir, videoPath);
   const parts = relToRoot.split(path.sep);
   const depthFromResources = 1 + parts.length; // rootDir itself is depth 1 under resources
   const ext = path.extname(videoPath);
   const stem = path.basename(videoPath, ext);
   const codes = parseEpisodeCodes(stem);
+  const childFolder = parts.length >= 2 ? parts[0] : null;
+  const seasonFromFolder = childFolder ? seasonNumberFromName(childFolder) : null;
 
-  const seasonFromFolder = (() => {
-    if (parts.length < 2) return null;
-    const folder = parts[0];
-    const m = folder.match(/season\s*(\d{1,2})/i) || folder.match(/^s(\d{1,2})$/i);
-    if (m) return Number(m[1]);
-    if (/specials?/i.test(folder)) return 0;
-    return null;
-  })();
+  // A film in a show drop: not a season folder, and the file has no SxxEyy.
+  // Name it from the file (Prelude, 2022), not from the collection folder.
+  if (opts.insideSeries && !codes && seasonFromFolder == null) {
+    const display = titleFromFileOrFolder(stem, childFolder || stem);
+    return planShowMovie(showTitle, display, videoPath, resourcesDir, path.dirname(videoPath));
+  }
 
   const looksLikeSeries =
     depthFromResources >= 3 ||
@@ -411,6 +463,21 @@ function planUnorganizedDirVideo(videoPath, rootDir, resourcesDir) {
       videoDest: path.join(dir, folderName + ext),
       label: `Movies/${folderName}/${folderName}${ext}`,
       showTitle: null,
+    };
+  }
+
+  if (isBonusEpisode(codes)) {
+    let extraTitle = parseEpisodeTitle(stem, showTitle);
+    if (/^episode$/i.test(extraTitle)) extraTitle = '';
+    extraTitle = sanitizeName(extraTitle);
+    const baseName = extraTitle ? `${showTitle} - ${extraTitle}` : `${showTitle} - Extra`;
+    const dir = path.join(resourcesDir, 'TV', showTitle, 'Extras');
+    return {
+      type: 'episode',
+      dir,
+      videoDest: path.join(dir, baseName + ext),
+      label: `TV/${showTitle}/Extras/${baseName}${ext}`,
+      showTitle,
     };
   }
 
@@ -763,8 +830,18 @@ function organizeMedia(resourcesDir) {
     const jobs = [];
 
     if (asSeries) {
+      const showTitle = sanitizeName(displayShowTitle(path.basename(rootDir)));
+      const marker = path.join(rootDir, '.skip-even');
+      if (showTitle && fs.existsSync(marker)) {
+        const destDir = path.join(resourcesDir, 'TV', showTitle);
+        ensureDir(destDir);
+        const dest = path.join(destDir, '.skip-even');
+        if (!fs.existsSync(dest)) fs.copyFileSync(marker, dest);
+      }
       for (const videoPath of listIngestVideos(rootDir)) {
-        const plan = planUnorganizedDirVideo(videoPath, rootDir, resourcesDir);
+        const plan = planUnorganizedDirVideo(videoPath, rootDir, resourcesDir, {
+          insideSeries: true,
+        });
         plan.subtitleRoot = path.dirname(videoPath);
         jobs.push({ videoPath, plan });
       }
@@ -846,7 +923,101 @@ function organizeMedia(resourcesDir) {
     }
   }
 
+  // Move a loose English .even.mp4 next to its shelved video. Never copy one
+  // that is already sitting there.
+  placeEvenVideos(resourcesDir, moved, skipped);
+
   return { moved, skipped, seriesCreated: [...seriesCreated] };
+}
+
+/**
+ * "Name.even.mp4" or "Name.en.even.mp4" dropped anywhere under resources
+ * moves beside the English MP4 (Name.en.mp4, or Name.mp4 when that is the
+ * only copy). An even file already in that spot is left alone.
+ */
+function placeEvenVideos(resourcesDir, moved, skipped) {
+  const byCanon = new Map();
+
+  function indexShelved(dir) {
+    if (!fs.existsSync(dir)) return;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name.startsWith('.')) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        indexShelved(full);
+        continue;
+      }
+      if (path.extname(entry.name).toLowerCase() !== '.mp4') continue;
+      if (entry.name.toLowerCase().includes('.partial.')) continue;
+      const stem = path.basename(entry.name, '.mp4');
+      if (/\.even$/i.test(stem)) continue;
+      const lang = parseAudioLangSuffix(stem);
+      const canon = stripAudioLangSuffix(stem).toLowerCase();
+      if (!canon) continue;
+      const row = byCanon.get(canon) || { en: null, plain: null };
+      if (lang === 'en' && !row.en) row.en = full;
+      else if (!lang && !row.plain) row.plain = full;
+      byCanon.set(canon, row);
+    }
+  }
+
+  indexShelved(path.join(resourcesDir, 'TV'));
+  indexShelved(path.join(resourcesDir, 'Movies'));
+
+  function visit(dir) {
+    if (!fs.existsSync(dir)) return;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name.startsWith('.')) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        visit(full);
+        continue;
+      }
+      if (!isEvenVolumeFile(full)) continue;
+      if (path.extname(entry.name).toLowerCase() !== '.mp4') continue;
+
+      const stem = path.basename(entry.name, '.mp4');
+      const withoutEven = stem.replace(/\.even$/i, '');
+      const lang = parseAudioLangSuffix(withoutEven);
+      const rel = path.relative(resourcesDir, full);
+      if (lang && lang !== 'en') {
+        skipped.push({ file: rel, reason: 'even-not-english' });
+        continue;
+      }
+      const canon = stripAudioLangSuffix(withoutEven).toLowerCase();
+      const row = byCanon.get(canon);
+      const target = row?.en || row?.plain;
+      if (!target) {
+        skipped.push({ file: rel, reason: 'even-no-match' });
+        continue;
+      }
+      const targetStem = path.basename(target, '.mp4');
+      const dest = path.join(path.dirname(target), `${targetStem}.even.mp4`);
+      if (path.resolve(full) === path.resolve(dest)) continue;
+      if (fs.existsSync(dest)) {
+        skipped.push({
+          file: rel,
+          reason: 'even-already-shelved',
+          dest: path.relative(resourcesDir, dest),
+        });
+        continue;
+      }
+      const result = moveFile(full, dest);
+      if (!result.ok) {
+        skipped.push({ file: rel, reason: result.reason });
+        continue;
+      }
+      moved.push({
+        type: 'even',
+        from: rel,
+        to: path.relative(resourcesDir, dest),
+        subtitles: [],
+        showTitle: null,
+      });
+    }
+  }
+
+  visit(resourcesDir);
 }
 
 module.exports = {

@@ -98,9 +98,12 @@ export async function fetchItem(id) {
   return withNormalizedPosters(await res.json())
 }
 
-export function videoUrl(id, audio) {
-  if (audio) return `${API_BASE}/video/${id}?audio=${encodeURIComponent(audio)}`
-  return `${API_BASE}/video/${id}`
+export function videoUrl(id, audio, even) {
+  const params = new URLSearchParams()
+  if (audio) params.set('audio', audio)
+  if (even) params.set('even', '1')
+  const query = params.toString()
+  return query ? `${API_BASE}/video/${id}?${query}` : `${API_BASE}/video/${id}`
 }
 
 export function subtitleUrl(id, track) {

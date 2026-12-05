@@ -166,14 +166,15 @@ function parseAudioLangSuffix(stem) {
 function siblingMkv(videoPath) {
   const parsed = path.parse(videoPath);
   if (parsed.ext.toLowerCase() === '.mkv') return videoPath;
-  const base = stripAudioLangSuffix(parsed.name);
+  const base = stripAudioLangSuffix(parsed.name.replace(/\.even$/i, ''));
   const mkv = path.join(parsed.dir, `${base}.mkv`);
   return fs.existsSync(mkv) ? mkv : null;
 }
 
 /** Canonical stem (no .en/.ja) — shared by MKV, lang MP4s, and .subs.json */
 function videoStem(videoPath) {
-  return stripAudioLangSuffix(path.basename(videoPath, path.extname(videoPath)));
+  const name = path.basename(videoPath, path.extname(videoPath)).replace(/\.even$/i, '');
+  return stripAudioLangSuffix(name);
 }
 
 function manifestPathFor(videoPath) {

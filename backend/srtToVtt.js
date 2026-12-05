@@ -301,8 +301,8 @@ function filterPreferredSubtitleTracks(tracks) {
 function resolveAllSubtitlesForVideo(dir, videoPath) {
   if (!videoPath || !fs.existsSync(dir)) return [];
 
-  const rawBase = path.basename(videoPath, path.extname(videoPath));
-  // strip .en / .ja so lang MP4s share the same manifest as the MKV
+  // .en.even.mp4 shares the MKV's stem.subs.json. Strip .even before the language suffix.
+  const rawBase = path.basename(videoPath, path.extname(videoPath)).replace(/\.even$/i, '');
   const videoBase = rawBase.replace(
     /\.(en|eng|ja|jpn|jp|es|spa|fr|de|ko|zh)$/i,
     ''

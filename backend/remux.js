@@ -40,6 +40,13 @@ function outputPathFor(mkvPath, audioStreams, stream, index) {
   return path.join(dir, `${stem}.${lang}.mp4`);
 }
 
+/** show.en.mp4 or the leveled show.en.even.mp4 that replaced it. */
+function languageCopyReady(mp4Path) {
+  if (fs.existsSync(mp4Path)) return true;
+  const parsed = path.parse(mp4Path);
+  return fs.existsSync(path.join(parsed.dir, `${parsed.name}.even.mp4`));
+}
+
 /** Must end in .mp4 — ffmpeg guesses muxer from the extension. */
 function tempMp4Path(mp4Path) {
   const parsed = path.parse(mp4Path);
@@ -132,7 +139,7 @@ async function planLanguageOutputs(mkvPath) {
         label: 'Default',
         mp4Path,
         stream: null,
-        exists: fs.existsSync(mp4Path),
+        exists: languageCopyReady(mp4Path),
       },
     ];
   }
@@ -149,14 +156,14 @@ async function planLanguageOutputs(mkvPath) {
       label,
       mp4Path,
       stream,
-      exists: fs.existsSync(mp4Path),
+      exists: languageCopyReady(mp4Path),
     };
   });
 }
 
 function needsRemux(mkvPath, outputs) {
   if (!outputs || outputs.length === 0) return true;
-  // Multi-audio: require every lang file. Legacy combined show.mp4 does not count.
+  // A language copy is done when show.en.mp4 or show.en.even.mp4 is already there.
   return outputs.some((o) => !o.exists);
 }
 
@@ -311,9 +318,20 @@ function createRemuxQueue(opts = {}) {
     draining = false;
   }
 
+  function whenIdle() {
+    return new Promise((resolve) => {
+      const tick = () => {
+        if (pending.length === 0 && active.size === 0) resolve(status());
+        else setTimeout(tick, 400);
+      };
+      tick();
+    });
+  }
+
   return {
     enqueue,
     enqueueMissingMp4s,
+    whenIdle,
     status,
     planLanguageOutputs,
   };

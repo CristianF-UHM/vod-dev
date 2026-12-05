@@ -127,6 +127,7 @@ onUnmounted(() => {
             :title="movie.title"
             :subtitle="movie.year ? String(movie.year) : ''"
             :cc="Boolean(movie.hasSubtitles)"
+            :even="Boolean(movie.hasEven)"
             :audio-langs="movie.audioLangs || []"
           />
         </div>
@@ -147,6 +148,13 @@ onUnmounted(() => {
               show.hasSubtitles
                 ? true
                 : show.hasPartialSubtitles || show.subtitleCoverage === 'partial'
+                  ? 'partial'
+                  : false
+            "
+            :even="
+              show.hasEven
+                ? true
+                : show.hasPartialEven || show.evenCoverage === 'partial'
                   ? 'partial'
                   : false
             "

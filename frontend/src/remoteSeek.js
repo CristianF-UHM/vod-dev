@@ -9,6 +9,8 @@
  * because some sets only send this pointer step):
  *   Right/Left, Down, Right/Left → ±10s, on the third press
  *   Right/Left, Up, Right/Left → ±80s (1:20), on the third press
+ *   Right, Down, Left, Right → next episode, on the fourth press
+ *   Left, Down, Right, Left → previous episode, on the fourth press
  *   A gap of 1s before the pattern finishes resets it and does not seek.
  *   One click is one mousemove. movementX/movementY is ±20.
  *   The client position only changes by about ±16, so that number is ignored.
@@ -83,12 +85,14 @@ export function dpadStep(dx, dy) {
 
 /**
  * TV seek sequence. `onCommit` receives signed seconds (+ forward).
+ * `timing.onEpisode` receives 'next' or 'prev' for the four-press episode change.
  * @param {(deltaSeconds: number) => void} onCommit
- * @param {{ windowMs?: number, burstMs?: number, now?: () => number, schedule?: (fn: () => void, ms: number) => unknown, cancel?: (id: unknown) => void }} [timing]
+ * @param {{ windowMs?: number, burstMs?: number, now?: () => number, schedule?: (fn: () => void, ms: number) => unknown, cancel?: (id: unknown) => void, onEpisode?: (which: 'next'|'prev') => void }} [timing]
  */
 export function createTvSeekController(onCommit, timing = {}) {
   const windowMs = timing.windowMs ?? TV_STEP_MS
   const burstMs = timing.burstMs ?? TV_BURST_MS
+  const onEpisode = timing.onEpisode || (() => {})
   const nowFn = timing.now ?? (() => Date.now())
   const schedule = timing.schedule ?? ((fn, ms) => setTimeout(fn, ms))
   const cancel = timing.cancel ?? ((id) => clearTimeout(id))
@@ -97,7 +101,7 @@ export function createTvSeekController(onCommit, timing = {}) {
   let dir = null
   /** @type {'short'|'long'|null} */
   let size = null
-  /** @type {'idle'|'expectV'|'expectH'} */
+  /** @type {'idle'|'expectV'|'expectH'|'expectReturn'} */
   let phase = 'idle'
   /** @type {unknown} */
   let timer = null
@@ -140,6 +144,19 @@ export function createTvSeekController(onCommit, timing = {}) {
     const now = at ?? nowFn()
     if (burstDir === step && now < burstUntil) return
 
+    if (phase === 'expectReturn') {
+      if ((step === 'left' || step === 'right') && step === dir) {
+        const which = dir === 'right' ? 'next' : 'prev'
+        reset()
+        onEpisode(which)
+        return
+      }
+      if (step === 'up' || step === 'down') {
+        reset()
+        return
+      }
+    }
+
     if (step === 'up' || step === 'down') {
       if (phase !== 'expectV' || !dir) return
       beginBurst(step, now)
@@ -156,6 +173,20 @@ export function createTvSeekController(onCommit, timing = {}) {
       const delta = dir === 'right' ? magnitude : -magnitude
       reset()
       onCommit(delta)
+      return
+    }
+
+    // Right, Down, Left waits for Right to play the next episode.
+    // Left, Down, Right waits for Left to go back one.
+    if (
+      phase === 'expectH' &&
+      size === 'short' &&
+      dir &&
+      step === (dir === 'right' ? 'left' : 'right')
+    ) {
+      beginBurst(step, now)
+      phase = 'expectReturn'
+      arm()
       return
     }
 
@@ -213,9 +244,10 @@ function showSeekToast(delta) {
 
 /**
  * @param {() => HTMLVideoElement | null | undefined} getVideo
+ * @param {{ onEpisode?: (which: 'next'|'prev') => void }} [hooks]
  * @returns {() => void} stop
  */
-export function enableRemoteSeek(getVideo) {
+export function enableRemoteSeek(getVideo, hooks = {}) {
   let burstDir = null
   let burstCount = 0
   let burstTimer = null
@@ -293,11 +325,20 @@ export function enableRemoteSeek(getVideo) {
     noteTap(e.key === 'ArrowRight' ? 'right' : 'left')
   }
 
-  const tvSeek = createTvSeekController((delta) => {
-    const video = getVideo?.()
-    if (!video || video.paused || video.ended) return
-    seekVideo(video, delta)
-  })
+  const tvSeek = createTvSeekController(
+    (delta) => {
+      const video = getVideo?.()
+      if (!video || video.paused || video.ended) return
+      seekVideo(video, delta)
+    },
+    {
+      onEpisode(which) {
+        const video = getVideo?.()
+        if (!video || video.paused || video.ended) return
+        hooks.onEpisode?.(which)
+      },
+    },
+  )
 
   function onMove(e) {
     const dx = e.movementX || 0

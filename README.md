@@ -1,6 +1,16 @@
 # vod-dev
 
-Local video-on-demand prototype. Express scans a Plex-style media library under `/resources`, streams files with HTTP range requests, and serves a Vue 3 + Tailwind UI with library → series → player navigation. On boot, matching `.srt` files are converted to WebVTT; posters are grabbed at ~10% into each video via `ffmpeg` (title-card fallback).
+Local video-on-demand prototype. Express scans a Plex-style media library under `/resources`, streams files with HTTP range requests, and serves a Vue 3 + Tailwind UI with library → series → player navigation.
+
+On boot the server organizes new folders, converts captions, remuxes each MKV to an MP4 (video copied, audio AAC), then runs even volume. The played file is `Title.even.mp4` (or `Title.en.even.mp4`). The plain MP4 is deleted after that. The MKV stays. A `.skip-even` file in a show folder skips even volume for that show.
+
+Even volume is an external tool, not an npm dependency:
+
+```text
+c:\Users\flore\volume-normalization\volume-normalizing-tool\normalize.js
+```
+
+`LUMEN_VOLUME_TOOL` overrides that path. Hand run: `node cli.js <file>` from that folder. Do not pass `--replace` over the library. Boot and deploy notes: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) §5.2 and §12.
 
 ## Docs
 
@@ -11,7 +21,7 @@ Local video-on-demand prototype. Express scans a Plex-style media library under 
 
 ## Layout
 
-- `/backend` — Express API (`server.js`, `library.js`, `posters.js`, `srtToVtt.js`), port **5000**
+- `/backend` — Express API (`server.js`, `organize.js`, `library.js`, `remux.js`, `levelVolume.js`, `extractSubs.js`, `posters.js`, `srtToVtt.js`), port **5000**
 - `/frontend` — Vue 3 + Vue Router + Vite + Tailwind, port **5173**
 - `/resources` — local media (gitignored)
 - `/docs` — guides above
@@ -25,17 +35,22 @@ resources/
   inbox/                            ← drop new downloads here
   Movies/
     Some Movie (2020)/
-      Some Movie (2020).mp4
-      Some Movie (2020).srt          # moved beside the video when matched
-      Some Movie (2020).vtt          # built on boot from .srt
+      Some Movie (2020).mkv          # kept
+      Some Movie (2020).even.mp4     # played, after even volume
+      Some Movie (2020).vtt
   TV/
     Some Show/
+      .skip-even                     # optional: do not level this show
       Season 01/
-        Some Show - S01E01 - Pilot.mp4
+        Some Show - S01E01 - Pilot.mkv
+        Some Show - S01E01 - Pilot.even.mp4
+        Some Show - S01E01 - Pilot.subs.json
+      Extras/                        # S00 / S99, not a normal episode number
   .cache/posters/                   # generated on boot (not per page load)
+  .cache/progress.json              # watch progress (do not commit)
 ```
 
-Episode filenames with `SxxEyy` go under `TV/`; everything else becomes a movie folder. Files already under `Movies/` or `TV/` are left alone.
+Episode filenames with `SxxEyy` go under `TV/`. A season number of 0 or 99 goes to `Extras/`. Files already under `Movies/` or `TV/` are left alone. A second language in the MKV becomes `Title.ja.even.mp4` beside the English file.
 
 Run organizer alone (without starting the server):
 

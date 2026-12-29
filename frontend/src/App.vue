@@ -1,5 +1,32 @@
 <script setup>
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { bootLock, onVisitLock } from './access'
+
 const hostLabel = typeof window !== 'undefined' ? window.location.host : ''
+const route = useRoute()
+const router = useRouter()
+const ready = ref(false)
+const isHome = computed(() => route.name === 'library')
+
+function openUnlock() {
+  if (!isHome.value) return
+  router.push('/unlock')
+}
+
+let stopLockWatch = null
+
+onMounted(async () => {
+  await bootLock()
+  ready.value = true
+  stopLockWatch = onVisitLock(({ leavingAdultPage }) => {
+    if (leavingAdultPage) router.replace('/')
+  })
+})
+
+onUnmounted(() => {
+  if (stopLockWatch) stopLockWatch()
+})
 </script>
 
 <template>
@@ -31,7 +58,7 @@ const hostLabel = typeof window !== 'undefined' ? window.location.host : ''
             Skip Seconds Shortcuts:
             <span class="ml-2 text-lg text-white">→ ↓ →</span> +10s
             <span class="mx-2 text-zinc-600" aria-hidden="true">·</span>
-            <span class="text-lg text-white">→ ↑ →</span> +80s
+            <span class="text-lg text-white" @click="openUnlock">+80s</span>
             <span class="mx-2 text-zinc-600" aria-hidden="true">·</span>
             <span class="text-lg text-white">← ↓ ←</span> −10s
             <span class="mx-2 text-zinc-600" aria-hidden="true">·</span>
@@ -48,7 +75,8 @@ const hostLabel = typeof window !== 'undefined' ? window.location.host : ''
     </header>
 
     <main class="relative z-10 mx-auto max-w-6xl px-6 py-12">
-      <RouterView />
+      <p v-if="!ready" class="text-sm text-zinc-500">Loading…</p>
+      <RouterView v-else />
     </main>
   </div>
 </template>

@@ -30,6 +30,7 @@ import {
   setShuffle,
   startSequential,
 } from '../playlist'
+import { onVisitLock, setPageAudience } from '../access'
 
 const props = defineProps({
   id: { type: String, required: true },
@@ -245,6 +246,7 @@ async function resolveMeta({ autoStart = false } = {}) {
 
   try {
     const item = await fetchItem(props.id)
+    setPageAudience(item.audience)
     itemType.value = item.type
     hasSubtitles.value = Boolean(item.hasSubtitles)
     posterSrc.value = item.posterUrl || null
@@ -314,6 +316,7 @@ async function resolveMeta({ autoStart = false } = {}) {
     error.value = e.message || 'Could not load playback info'
     title.value = 'Playback'
     backTo.value = { name: 'library' }
+    setPageAudience('full')
   } finally {
     loading.value = false
     advancing.value = false
@@ -321,6 +324,7 @@ async function resolveMeta({ autoStart = false } = {}) {
 }
 
 let stopRemoteSeek = null
+let stopLockWatch = null
 
 function onVisibilityPersist() {
   if (document.visibilityState === 'hidden') persistProgress({ force: true })
@@ -334,6 +338,20 @@ onMounted(() => {
       else goEpisode(prevId.value)
     },
   })
+  stopLockWatch = onVisitLock(({ leavingAdultPage }) => {
+    const video = playerRef.value
+    if (video) {
+      try {
+        video.pause()
+      } catch {
+        /* ignore */
+      }
+    }
+    playing.value = false
+    if (leavingAdultPage) {
+      router.replace('/')
+    }
+  })
   window.addEventListener('pagehide', onVisibilityPersist)
   document.addEventListener('visibilitychange', onVisibilityPersist)
 })
@@ -342,6 +360,9 @@ onUnmounted(() => {
   persistProgress({ force: true })
   if (stopRemoteSeek) stopRemoteSeek()
   stopRemoteSeek = null
+  if (stopLockWatch) stopLockWatch()
+  stopLockWatch = null
+  setPageAudience(null)
   window.removeEventListener('pagehide', onVisibilityPersist)
   document.removeEventListener('visibilitychange', onVisibilityPersist)
 })

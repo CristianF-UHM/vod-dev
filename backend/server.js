@@ -42,6 +42,7 @@ const { levelPlaybackFiles } = require('./levelVolume');
 const { ensureSubtitlesForVideo, ensureSubtitlesInDir } = require('./extractSubs');
 const { createProgressStore } = require('./progress');
 const { flattenVtt } = require('./vttLayout');
+const access = require('./access');
 
 const PORT = Number(process.env.PORT) || 5000;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -328,10 +329,42 @@ const app = express();
 app.use(
   cors({
     origin: true,
+    credentials: true,
     exposedHeaders: ['Content-Range', 'Accept-Ranges', 'Content-Length'],
   })
 );
 app.use(express.json({ limit: '64kb' }));
+app.use(access.touchFromRequest);
+
+function libraryPayload(req) {
+  const index = libraryIndex(catalog);
+  if (access.isFullMode(req)) return index;
+  const movies = index.movies.filter((movie) => movie.audience === 'family');
+  const series = index.series.filter((show) => show.audience === 'family');
+  const tags = index.tags.filter(
+    (tag) =>
+      movies.some((movie) => (movie.tags || []).includes(tag.id)) ||
+      series.some((show) => (show.tags || []).includes(tag.id))
+  );
+  return { movies, series, tags };
+}
+
+function firstVisiblePlayable(req) {
+  const movies = access.isFullMode(req)
+    ? catalog.movies
+    : catalog.movies.filter((movie) => movie.audience === 'family');
+  if (movies[0]) return movies[0];
+  const shows = access.isFullMode(req)
+    ? catalog.series
+    : catalog.series.filter((show) => show.audience === 'family');
+  return shows[0]?.seasons[0]?.episodes[0] || null;
+}
+
+function progressAllowed(req, id) {
+  const item = catalog.byId.get(id);
+  if (!item) return true;
+  return access.canAccess(req, item);
+}
 
 // ---------------------------------------------------------------------------
 // 5. Routes
@@ -340,8 +373,12 @@ app.use(express.json({ limit: '64kb' }));
 /**
  * GET /library — full catalog summaries for the library home, including tags.
  */
-app.get('/library', (_req, res) => {
-  res.json(libraryIndex(catalog));
+app.get('/access/status', access.status);
+app.post('/access/unlock', access.unlock);
+app.post('/access/lock', access.lock);
+
+app.get('/library', (req, res) => {
+  res.json(libraryPayload(req));
 });
 
 /**
@@ -365,7 +402,7 @@ app.get('/library/status', (_req, res) => {
  */
 app.get('/library/movies/:id', (req, res) => {
   const item = catalog.byId.get(req.params.id);
-  if (!item || item.type !== 'movie') {
+  if (!item || item.type !== 'movie' || !access.canAccess(req, item)) {
     return res.status(404).json({ error: 'Movie not found.' });
   }
   res.json(publicMovie(item));
@@ -376,7 +413,7 @@ app.get('/library/movies/:id', (req, res) => {
  */
 app.get('/library/series/:id', (req, res) => {
   const item = catalog.byId.get(req.params.id);
-  if (!item || item.type !== 'series') {
+  if (!item || item.type !== 'series' || !access.canAccess(req, item)) {
     return res.status(404).json({ error: 'Series not found.' });
   }
   res.json(publicSeriesDetail(item));
@@ -386,8 +423,9 @@ app.get('/library/series/:id', (req, res) => {
  * GET /library/items/:id — movie or episode (for the watch page).
  */
 app.get('/library/items/:id', (req, res) => {
+  const raw = getPlayable(catalog, req.params.id);
   const item = publicPlayable(catalog, req.params.id);
-  if (!item) {
+  if (!raw || !item || !access.canAccess(req, raw)) {
     return res.status(404).json({ error: 'Item not found.' });
   }
   res.json(item);
@@ -401,7 +439,7 @@ app.get('/library/items/:id', (req, res) => {
 app.get('/video/:id', (req, res) => {
   const item = getPlayable(catalog, req.params.id);
   const filePath = resolvePlayablePath(item, req.query.audio, req.query.even);
-  if (!item || !assertUnderResources(filePath)) {
+  if (!item || !access.canAccess(req, item) || !assertUnderResources(filePath)) {
     return res.status(404).json({
       error: 'No video found for that id. Check /library for available items.',
     });
@@ -430,7 +468,7 @@ function resolveSubtitleFile(item, trackParam) {
 function sendSubtitle(req, res) {
   const item = getPlayable(catalog, req.params.id);
   const filePath = resolveSubtitleFile(item, req.params.track);
-  if (!item || !assertUnderResources(filePath)) {
+  if (!item || !access.canAccess(req, item) || !assertUnderResources(filePath)) {
     return res.status(404).json({
       error: 'No matching .vtt subtitle for that item.',
     });
@@ -456,7 +494,7 @@ app.get('/subtitles/:id/:track', sendSubtitle);
  */
 app.get('/poster/:id', (req, res) => {
   const item = getPosterTarget(catalog, req.params.id);
-  if (!item || !item.posterPath || !assertUnderResources(item.posterPath)) {
+  if (!item || !access.canAccess(req, item) || !item.posterPath || !assertUnderResources(item.posterPath)) {
     return res.status(404).json({ error: 'Poster not found.' });
   }
 
@@ -473,16 +511,31 @@ app.get('/poster/:id', (req, res) => {
  * PUT /progress/:id — upsert { position, duration, ... }.
  * DELETE /progress/:id — clear one item.
  */
-app.get('/progress', (_req, res) => {
+app.get('/progress', (req, res) => {
   const snap = progressStore.snapshot();
-  res.json({
-    ...snap,
-    continueWatching: progressStore.listContinue(catalog),
-  });
+  const continueWatching = progressStore
+    .listContinue(catalog)
+    .filter((row) => progressAllowed(req, row.id));
+  if (access.isFullMode(req)) {
+    return res.json({ ...snap, continueWatching });
+  }
+  const items = {};
+  for (const [id, entry] of Object.entries(snap.items || {})) {
+    if (progressAllowed(req, id)) items[id] = entry;
+  }
+  const series = {};
+  for (const [seriesId, cursor] of Object.entries(snap.series || {})) {
+    if (progressAllowed(req, seriesId)) series[seriesId] = cursor;
+  }
+  res.json({ ...snap, items, series, continueWatching });
 });
 
 app.get('/progress/series/:seriesId', (req, res) => {
   const seriesId = req.params.seriesId;
+  const show = catalog.byId.get(seriesId);
+  if (show && (show.type !== 'series' || !access.canAccess(req, show))) {
+    return res.status(404).json({ error: 'Series not found.' });
+  }
   const cursor = progressStore.getSeries(seriesId);
   const episodes = progressStore.seriesEpisodeProgress(seriesId);
   const cont = progressStore
@@ -492,12 +545,18 @@ app.get('/progress/series/:seriesId', (req, res) => {
 });
 
 app.get('/progress/:id', (req, res) => {
+  if (!progressAllowed(req, req.params.id)) {
+    return res.status(404).json({ error: 'No progress for that id.' });
+  }
   const entry = progressStore.get(req.params.id);
   if (!entry) return res.status(404).json({ error: 'No progress for that id.' });
   res.json(entry);
 });
 
 app.put('/progress/:id', (req, res) => {
+  if (!progressAllowed(req, req.params.id)) {
+    return res.status(404).json({ error: 'No progress for that id.' });
+  }
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const entry = progressStore.upsert(req.params.id, body);
   if (!entry) return res.status(400).json({ error: 'Nothing to save.' });
@@ -505,6 +564,9 @@ app.put('/progress/:id', (req, res) => {
 });
 
 app.delete('/progress/:id', (req, res) => {
+  if (!progressAllowed(req, req.params.id)) {
+    return res.status(404).json({ error: 'No progress for that id.' });
+  }
   const ok = progressStore.remove(req.params.id);
   if (!ok) return res.status(404).json({ error: 'No progress for that id.' });
   res.json({ ok: true });
@@ -513,11 +575,8 @@ app.delete('/progress/:id', (req, res) => {
 /**
  * GET /meta — compatibility shim (first movie, or first episode).
  */
-app.get('/meta', (_req, res) => {
-  const firstMovie = catalog.movies[0];
-  const firstEpisode =
-    catalog.series[0]?.seasons[0]?.episodes[0] || null;
-  const item = firstMovie || firstEpisode;
+app.get('/meta', (req, res) => {
+  const item = firstVisiblePlayable(req);
 
   if (!item) {
     return res.json({

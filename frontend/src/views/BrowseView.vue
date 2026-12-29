@@ -1,7 +1,8 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { fetchLibrary } from '../api'
+import { onVisitLock } from '../access'
 import BackToLibraryButton from '../components/BackToLibraryButton.vue'
 import PosterCard from '../components/PosterCard.vue'
 import { franchiseSubtitle, hasTag, isMovieFranchise, isTvShow, isUntagged } from '../libraryRows'
@@ -60,7 +61,17 @@ async function load() {
   }
 }
 
-onMounted(load)
+let stopLockWatch = null
+
+onMounted(() => {
+  stopLockWatch = onVisitLock(() => {
+    load()
+  })
+  load()
+})
+onUnmounted(() => {
+  if (stopLockWatch) stopLockWatch()
+})
 watch(() => route.fullPath, load)
 </script>
 

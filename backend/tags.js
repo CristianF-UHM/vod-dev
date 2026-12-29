@@ -4,6 +4,8 @@
  * The live list is backend/title-tags.json. Movies are matched by title and
  * year. TV shows and movie franchises get one entry per show, not per
  * episode. A missing, null, or empty tags array means the title has no tags.
+ * audience "family" is visible in the family library. Missing or any other
+ * value is treated as full and stays hidden until an adult unlock.
  */
 
 const fs = require('fs');
@@ -36,6 +38,14 @@ function titleKind(row) {
   return row?.kind === 'show' ? 'show' : 'movie';
 }
 
+function normalizeAudience(value) {
+  return value === 'family' || value === 'full' ? value : undefined;
+}
+
+function catalogAudience(row) {
+  return row?.audience === 'family' ? 'family' : 'full';
+}
+
 function loadTagCatalog(filePath = TAGS_FILE) {
   if (!fs.existsSync(filePath)) {
     return { tags: [], titles: [] };
@@ -44,12 +54,17 @@ function loadTagCatalog(filePath = TAGS_FILE) {
   return {
     tags: Array.isArray(raw.tags) ? raw.tags : [],
     titles: Array.isArray(raw.titles)
-      ? raw.titles.map((row) => ({
-          title: row.title,
-          year: row.year == null || row.year === '' ? null : Number(row.year),
-          kind: titleKind(row),
-          tags: normalizeTagList(row.tags),
-        }))
+      ? raw.titles.map((row) => {
+          const next = {
+            title: row.title,
+            year: row.year == null || row.year === '' ? null : Number(row.year),
+            kind: titleKind(row),
+            tags: normalizeTagList(row.tags),
+          };
+          const audience = normalizeAudience(row.audience);
+          if (audience) next.audience = audience;
+          return next;
+        })
       : [],
   };
 }
@@ -57,12 +72,17 @@ function loadTagCatalog(filePath = TAGS_FILE) {
 function writeTagCatalog(catalog, filePath = TAGS_FILE) {
   const body = {
     tags: Array.isArray(catalog.tags) ? catalog.tags : [],
-    titles: (catalog.titles || []).map((row) => ({
-      title: row.title,
-      year: row.year == null || row.year === '' ? null : Number(row.year),
-      kind: titleKind(row),
-      tags: normalizeTagList(row.tags),
-    })),
+    titles: (catalog.titles || []).map((row) => {
+      const next = {
+        title: row.title,
+        year: row.year == null || row.year === '' ? null : Number(row.year),
+        kind: titleKind(row),
+        tags: normalizeTagList(row.tags),
+      };
+      const audience = normalizeAudience(row.audience);
+      if (audience) next.audience = audience;
+      return next;
+    }),
   };
   fs.writeFileSync(filePath, `${JSON.stringify(body, null, 2)}\n`);
   return body;
@@ -105,6 +125,25 @@ function findTitleRow(catalog, { kind, title, year, altTitles = [] }) {
   });
 }
 
+function rowForCandidates(kind, candidates) {
+  for (const row of tagCatalog.titles) {
+    if (titleKind(row) !== kind) continue;
+    const hit = candidates.some(
+      (candidate) => titleMatches(candidate.title, row.title) && yearsMatch(candidate.year, row.year)
+    );
+    if (hit) return row;
+  }
+  return null;
+}
+
+function movieCandidates(movie) {
+  const folder = folderTitleYear(movie?.relPath);
+  return [
+    { title: folder.title, year: folder.year },
+    { title: movie?.title, year: movie?.year },
+  ];
+}
+
 function tagsForCandidates(kind, candidates) {
   const found = [];
   const seen = new Set();
@@ -124,24 +163,35 @@ function tagsForCandidates(kind, candidates) {
 }
 
 function tagsForMovie(movie) {
-  const folder = folderTitleYear(movie?.relPath);
-  return tagsForCandidates('movie', [
-    { title: folder.title, year: folder.year },
-    { title: movie?.title, year: movie?.year },
-  ]);
+  return tagsForCandidates('movie', movieCandidates(movie));
 }
 
 function tagsForSeries(show) {
   return tagsForCandidates('show', [{ title: show?.title, year: null }]);
 }
 
+function audienceForMovie(movie) {
+  return catalogAudience(rowForCandidates('movie', movieCandidates(movie)));
+}
+
+function audienceForSeries(show) {
+  return catalogAudience(rowForCandidates('show', [{ title: show?.title, year: null }]));
+}
+
 function applyTags(catalog) {
   if (!catalog) return catalog;
   for (const movie of catalog.movies || []) {
     movie.tags = tagsForMovie(movie);
+    movie.audience = audienceForMovie(movie);
   }
   for (const show of catalog.series || []) {
     show.tags = tagsForSeries(show);
+    show.audience = audienceForSeries(show);
+    for (const season of show.seasons || []) {
+      for (const ep of season.episodes || []) {
+        ep.audience = show.audience;
+      }
+    }
   }
   return catalog;
 }
@@ -184,11 +234,14 @@ module.exports = {
   TAGS_FILE,
   tagsForMovie,
   tagsForSeries,
+  audienceForMovie,
+  audienceForSeries,
   applyTags,
   publicTags,
   tagLabel,
   normalizeTitle,
   normalizeTagList,
+  normalizeAudience,
   loadTagCatalog,
   writeTagCatalog,
   reloadTagCatalog,

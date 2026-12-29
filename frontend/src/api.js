@@ -2,7 +2,15 @@
  * Relative API base so phone/TV on the LAN hit the same host as the page.
  * Vite proxies these paths to the Express backend in dev.
  */
+import { noteActivity } from './access'
+
 const API_BASE = ''
+
+async function apiFetch(url, options) {
+  const res = await fetch(url, options)
+  noteActivity()
+  return res
+}
 
 /** Main seasons → show movies → extras → specials (matches backend seasonGroupSortKey). */
 function compareSeasonGroups(a, b) {
@@ -69,31 +77,31 @@ function withNormalizedPosters(payload) {
 }
 
 export async function fetchLibrary() {
-  const res = await fetch(`${API_BASE}/library`)
+  const res = await apiFetch(`${API_BASE}/library`)
   if (!res.ok) throw new Error('Failed to load library')
   return withNormalizedPosters(await res.json())
 }
 
 export async function fetchLibraryStatus() {
-  const res = await fetch(`${API_BASE}/library/status`)
+  const res = await apiFetch(`${API_BASE}/library/status`)
   if (!res.ok) throw new Error('Failed to load library status')
   return res.json()
 }
 
 export async function fetchMovie(id) {
-  const res = await fetch(`${API_BASE}/library/movies/${id}`)
+  const res = await apiFetch(`${API_BASE}/library/movies/${id}`)
   if (!res.ok) throw new Error('Movie not found')
   return withNormalizedPosters(await res.json())
 }
 
 export async function fetchSeries(id) {
-  const res = await fetch(`${API_BASE}/library/series/${id}`)
+  const res = await apiFetch(`${API_BASE}/library/series/${id}`)
   if (!res.ok) throw new Error('Series not found')
   return withNormalizedPosters(await res.json())
 }
 
 export async function fetchItem(id) {
-  const res = await fetch(`${API_BASE}/library/items/${id}`)
+  const res = await apiFetch(`${API_BASE}/library/items/${id}`)
   if (!res.ok) throw new Error('Item not found')
   return withNormalizedPosters(await res.json())
 }
@@ -116,7 +124,7 @@ export function posterUrl(id) {
 }
 
 export async function fetchProgress() {
-  const res = await fetch(`${API_BASE}/progress`)
+  const res = await apiFetch(`${API_BASE}/progress`)
   if (!res.ok) throw new Error('Failed to load progress')
   const data = await res.json()
   if (Array.isArray(data.continueWatching)) {
@@ -129,14 +137,14 @@ export async function fetchProgress() {
 }
 
 export async function fetchProgressItem(id) {
-  const res = await fetch(`${API_BASE}/progress/${encodeURIComponent(id)}`)
+  const res = await apiFetch(`${API_BASE}/progress/${encodeURIComponent(id)}`)
   if (res.status === 404) return null
   if (!res.ok) throw new Error('Failed to load progress')
   return res.json()
 }
 
 export async function fetchSeriesProgress(seriesId) {
-  const res = await fetch(
+  const res = await apiFetch(
     `${API_BASE}/progress/series/${encodeURIComponent(seriesId)}`
   )
   if (!res.ok) throw new Error('Failed to load series progress')
@@ -151,7 +159,7 @@ export async function fetchSeriesProgress(seriesId) {
 }
 
 export async function saveProgress(id, payload) {
-  const res = await fetch(`${API_BASE}/progress/${encodeURIComponent(id)}`, {
+  const res = await apiFetch(`${API_BASE}/progress/${encodeURIComponent(id)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),

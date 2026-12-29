@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { fetchLibrary, fetchLibraryStatus, fetchProgress } from '../api'
+import { onVisitLock } from '../access'
 import PosterCard from '../components/PosterCard.vue'
 import ShowMoreButton from '../components/ShowMoreButton.vue'
 import {
@@ -27,6 +28,7 @@ const tagPicks = ref({})
 
 let pollTimer = null
 let lastUpdated = 0
+let stopLockWatch = null
 
 const hasContinueRow = computed(() => continueWatching.value.length > 0)
 const hasTvRow = computed(() => tvPicks.value.length > 0)
@@ -111,6 +113,13 @@ function continueTo(row) {
 }
 
 onMounted(async () => {
+  stopLockWatch = onVisitLock(async () => {
+    try {
+      await Promise.all([loadLibrary(), loadProgress()])
+    } catch (e) {
+      error.value = e.message || 'Could not load library'
+    }
+  })
   try {
     await Promise.all([loadLibrary(), loadProgress()])
     await pollStatus()
@@ -124,6 +133,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   if (pollTimer) clearInterval(pollTimer)
+  if (stopLockWatch) stopLockWatch()
 })
 </script>
 

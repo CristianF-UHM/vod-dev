@@ -1,7 +1,8 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { fetchSeries, fetchSeriesProgress } from '../api'
+import { setPageAudience } from '../access'
 import BackToLibraryButton from '../components/BackToLibraryButton.vue'
 import MediaBadges from '../components/MediaBadges.vue'
 import { flattenEpisodeIds, startSequential, startShuffle } from '../playlist'
@@ -48,6 +49,7 @@ async function load() {
   error.value = null
   try {
     show.value = await fetchSeries(props.id)
+    setPageAudience(show.value?.audience)
     activeSeasonKey.value = show.value.seasons?.[0]
       ? seasonKey(show.value.seasons[0])
       : null
@@ -71,12 +73,16 @@ async function load() {
   } catch (e) {
     error.value = e.message || 'Series not found'
     show.value = null
+    setPageAudience('full')
   } finally {
     loading.value = false
   }
 }
 
 onMounted(load)
+onUnmounted(() => {
+  setPageAudience(null)
+})
 watch(() => props.id, load)
 
 function episodeLabel(ep) {

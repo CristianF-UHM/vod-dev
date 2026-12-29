@@ -12,7 +12,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Fantasia",
@@ -20,7 +21,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Pinoccho",
@@ -28,7 +30,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Dumbo",
@@ -36,7 +39,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Bambi",
@@ -44,7 +48,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Cinderella",
@@ -52,7 +57,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Alice In Wonderland",
@@ -60,7 +66,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Peter Pan",
@@ -68,7 +75,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Lady And The Tramp",
@@ -76,7 +84,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Sleeping Beauty",
@@ -84,7 +93,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "One Hundred And One Dalmatians",
@@ -92,7 +102,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "The Sword In The Stone",
@@ -100,7 +111,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "The Jungle Book",
@@ -108,7 +120,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "The Aristocats",
@@ -116,7 +129,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Robin Hood",
@@ -124,7 +138,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "The Many Adventures Of Winnie The Pooh",
@@ -132,7 +147,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "The Rescuers",
@@ -140,7 +156,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "The Rescuers Down Under",
@@ -148,7 +165,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "The Fox And The Hound",
@@ -156,7 +174,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "The Black Cauldron",
@@ -164,7 +183,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "The Great Mouse Detective",
@@ -172,7 +192,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Oliver And Company",
@@ -180,7 +201,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "The Little Mermaid",
@@ -188,7 +210,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Beauty And The Beast",
@@ -196,7 +219,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Aladdin",
@@ -204,7 +228,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "The Lion King",
@@ -212,7 +237,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Pocahontas",
@@ -220,7 +246,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "The Hunchback Of Notre Dame",
@@ -228,7 +255,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Hercules",
@@ -236,7 +264,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Mulan",
@@ -244,7 +273,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Fantasia 2000",
@@ -252,7 +282,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Tarzan",
@@ -260,7 +291,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Dinosaur",
@@ -268,7 +300,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "The Emperors New Groove",
@@ -276,7 +309,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "The Tigger Movie",
@@ -284,7 +318,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Atlantis The Lost Empire",
@@ -292,7 +327,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Lilo & Stitch",
@@ -300,7 +336,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Return To Neverland",
@@ -308,7 +345,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Treasure Planet",
@@ -316,7 +354,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Brother Bear",
@@ -324,7 +363,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "The Jungle Book 2",
@@ -332,7 +372,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Home On The Range",
@@ -340,7 +381,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Chicken Little",
@@ -348,7 +390,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "The Wild",
@@ -356,7 +399,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Meet The Robinsons",
@@ -364,7 +408,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Bolt",
@@ -372,7 +417,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "A Chrstmas Carol",
@@ -380,7 +426,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "The Princess And The Frog",
@@ -388,7 +435,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Tangled",
@@ -396,7 +444,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Mars Needs Moms",
@@ -404,7 +453,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Winnie The Pooh",
@@ -412,7 +462,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Frankenweenie",
@@ -420,7 +471,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Wreck It Ralph",
@@ -428,7 +480,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Frozen",
@@ -436,7 +489,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Planes",
@@ -444,7 +498,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Big Hero 6",
@@ -452,7 +507,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Planes Fire And Rescue",
@@ -460,7 +516,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Moana",
@@ -468,7 +525,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Zootopia",
@@ -476,7 +534,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Ralph Breaks The Internet",
@@ -484,7 +543,8 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "The Lion King II Simba's Pride",
@@ -492,79 +552,92 @@
       "kind": "movie",
       "tags": [
         "disney"
-      ]
+      ],
+      "audience": "family"
     },
     {
       "title": "Veggie Tales",
       "year": null,
       "kind": "show",
-      "tags": []
+      "tags": [],
+      "audience": "family"
     },
     {
       "title": "Fruits Basket",
       "year": null,
       "kind": "show",
-      "tags": []
+      "tags": [],
+      "audience": "family"
     },
     {
       "title": "Harry Potter",
       "year": null,
       "kind": "show",
-      "tags": []
+      "tags": [],
+      "audience": "family"
     },
     {
       "title": "Jujutsu Kaisen",
       "year": null,
       "kind": "show",
-      "tags": []
+      "tags": [],
+      "audience": "full"
     },
     {
       "title": "Mob Psycho 100",
       "year": null,
       "kind": "show",
-      "tags": []
+      "tags": [],
+      "audience": "family"
     },
     {
       "title": "The Office Superfan Extended Cut",
       "year": null,
       "kind": "show",
-      "tags": []
+      "tags": [],
+      "audience": "family"
     },
     {
       "title": "Puss In Boots The Last Wish",
       "year": 2022,
       "kind": "movie",
-      "tags": []
+      "tags": [],
+      "audience": "family"
     },
     {
       "title": "Kpop Demon Hunters 1",
       "year": 2025,
       "kind": "movie",
-      "tags": []
+      "tags": [],
+      "audience": "family"
     },
     {
       "title": "Featurettes",
       "year": null,
       "kind": "movie",
-      "tags": []
+      "tags": [],
+      "audience": "family"
     },
     {
       "title": "Joseph King Of Dreams",
       "year": 2000,
       "kind": "movie",
-      "tags": []
+      "tags": [],
+      "audience": "family"
     },
     {
       "title": "The Prince Of Egypt",
       "year": null,
       "kind": "movie",
-      "tags": []
+      "tags": [],
+      "audience": "family"
     },
     {
       "title": "Spongebob Squarepants 1999 AMZN Zero00",
       "year": null,
       "kind": "show",
-      "tags": []
+      "tags": [],
+      "audience": "family"
     }
   ]
 }

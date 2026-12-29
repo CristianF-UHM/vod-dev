@@ -15,6 +15,7 @@ export default defineConfig({
       '/poster': 'http://127.0.0.1:5000',
       '/progress': 'http://127.0.0.1:5000',
       '/meta': 'http://127.0.0.1:5000',
+      '/access': 'http://127.0.0.1:5000',
     },
   },
 })

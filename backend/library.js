@@ -975,6 +975,7 @@ function publicMovie(movie) {
     posterSource: movie.posterSource,
     metadata: movie.metadata,
     tags: Array.isArray(movie.tags) ? movie.tags : [],
+    audience: movie.audience === 'family' ? 'family' : 'full',
   };
 }
 
@@ -995,6 +996,7 @@ function publicEpisode(ep) {
     posterUrl: posterUrlFor(ep),
     posterSource: ep.posterSource,
     metadata: ep.metadata,
+    audience: ep.audience === 'family' ? 'family' : 'full',
   };
 }
 
@@ -1038,6 +1040,7 @@ function publicSeriesSummary(show) {
     posterSource: show.posterSource,
     metadata: show.metadata,
     tags: Array.isArray(show.tags) ? show.tags : [],
+    audience: show.audience === 'family' ? 'family' : 'full',
     movieFranchise: isMovieFranchise(show),
   };
 }

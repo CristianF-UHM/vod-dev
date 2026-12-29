@@ -1,6 +1,7 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { fetchMovie, fetchProgressItem } from '../api'
+import { setPageAudience } from '../access'
 import BackToLibraryButton from '../components/BackToLibraryButton.vue'
 import MediaBadges from '../components/MediaBadges.vue'
 
@@ -31,6 +32,7 @@ const continueLabel = computed(() => {
 onMounted(async () => {
   try {
     movie.value = await fetchMovie(props.id)
+    setPageAudience(movie.value?.audience)
     try {
       progress.value = await fetchProgressItem(props.id)
     } catch {
@@ -38,9 +40,14 @@ onMounted(async () => {
     }
   } catch (e) {
     error.value = e.message || 'Movie not found'
+    setPageAudience('full')
   } finally {
     loading.value = false
   }
+})
+
+onUnmounted(() => {
+  setPageAudience(null)
 })
 </script>
 

@@ -25,6 +25,7 @@ const {
   langLabel,
   LANG_LABELS,
 } = require('./extractSubs');
+const { applyTags, publicTags } = require('./tags');
 
 const VIDEO_EXTS = new Set(['.mp4', '.webm', '.ogg', '.mkv']);
 
@@ -480,6 +481,7 @@ function movieRecord(resourcesDir, videoPath, titleHint) {
     posterSource: 'title',
     posterPath: null,
     metadata: emptyMetadata(),
+    tags: [],
   };
 }
 
@@ -738,6 +740,7 @@ function scanSeries(resourcesDir) {
       posterPath: null,
       posterVideoPath: mainEp.videoPath,
       metadata: emptyMetadata(),
+      tags: [],
     });
   }
 
@@ -811,7 +814,72 @@ function buildCatalog(resourcesDir) {
     }
   }
 
-  return { movies, series, byId, resourcesDir, lastUpdated: Date.now() };
+  return applyTags({ movies, series, byId, resourcesDir, lastUpdated: Date.now() });
+}
+
+/**
+ * Scan each library root and merge them. Same series id (same TV/Show path)
+ * keeps one show, with seasons filled from whichever disk has them.
+ * The first root wins when the same episode id exists twice.
+ * @param {string[]} roots
+ */
+function buildLibraryCatalog(roots) {
+  const dirs = (roots || []).map((root) => path.resolve(root)).filter((root) => fs.existsSync(root));
+  if (dirs.length === 0) return buildCatalog(path.resolve(roots?.[0] || '.'));
+
+  const catalogs = dirs.map((dir) => buildCatalog(dir));
+  const movies = [];
+  const seenMovies = new Set();
+  const seriesById = new Map();
+
+  for (const cat of catalogs) {
+    for (const movie of cat.movies) {
+      if (seenMovies.has(movie.id)) continue;
+      seenMovies.add(movie.id);
+      movies.push(movie);
+    }
+    for (const show of cat.series) {
+      const prev = seriesById.get(show.id);
+      if (!prev) {
+        seriesById.set(show.id, show);
+        continue;
+      }
+      const byKey = new Map(prev.seasons.map((season) => [season.key, season]));
+      for (const season of show.seasons) {
+        const existing = byKey.get(season.key);
+        if (!existing) {
+          prev.seasons.push(season);
+          byKey.set(season.key, season);
+          continue;
+        }
+        const seen = new Set(existing.episodes.map((ep) => ep.id));
+        for (const ep of season.episodes) {
+          if (!seen.has(ep.id)) existing.episodes.push(ep);
+        }
+        existing.episodes.sort((a, b) => (a.episode || 0) - (b.episode || 0));
+      }
+      prev.seasons.sort((a, b) => seasonGroupSortKey(a) - seasonGroupSortKey(b));
+    }
+  }
+
+  const series = [...seriesById.values()];
+  const byId = new Map();
+  for (const movie of movies) byId.set(movie.id, movie);
+  for (const show of series) {
+    byId.set(show.id, show);
+    for (const season of show.seasons) {
+      for (const ep of season.episodes) byId.set(ep.id, ep);
+    }
+  }
+
+  return applyTags({
+    movies,
+    series,
+    byId,
+    resourcesDir: dirs[0],
+    libraryRoots: dirs,
+    lastUpdated: Date.now(),
+  });
 }
 
 /** Bust browser cache when poster file is regenerated (svg → jpg, etc.). */
@@ -906,6 +974,7 @@ function publicMovie(movie) {
     posterUrl: posterUrlFor(movie),
     posterSource: movie.posterSource,
     metadata: movie.metadata,
+    tags: Array.isArray(movie.tags) ? movie.tags : [],
   };
 }
 
@@ -927,6 +996,12 @@ function publicEpisode(ep) {
     posterSource: ep.posterSource,
     metadata: ep.metadata,
   };
+}
+
+/** A TV folder whose only titles are films, such as Harry Potter. */
+function isMovieFranchise(show) {
+  const episodes = (show?.seasons || []).flatMap((season) => season.episodes || []);
+  return episodes.length > 0 && episodes.every((ep) => (ep.groupKind || 'season') === 'movies');
 }
 
 function publicSeriesSummary(show) {
@@ -962,6 +1037,8 @@ function publicSeriesSummary(show) {
     posterUrl: posterUrlFor(show),
     posterSource: show.posterSource,
     metadata: show.metadata,
+    tags: Array.isArray(show.tags) ? show.tags : [],
+    movieFranchise: isMovieFranchise(show),
   };
 }
 
@@ -995,6 +1072,7 @@ function libraryIndex(catalog) {
   return {
     movies: catalog.movies.map(publicMovie),
     series: catalog.series.map(publicSeriesSummary),
+    tags: publicTags(),
   };
 }
 
@@ -1130,6 +1208,7 @@ function applyRemuxToCatalog(catalog, { mkvPath, mp4Path, outputs }) {
 
 module.exports = {
   buildCatalog,
+  buildLibraryCatalog,
   libraryIndex,
   publicMovie,
   publicSeriesDetail,
@@ -1144,6 +1223,7 @@ module.exports = {
   isPathInside,
   VIDEO_EXTS,
   parseTitleYear,
+  applyTags,
   parseEpisodeCodes,
   parseEpisodeTitle,
   parseSeasonFolder,

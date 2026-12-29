@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { fetchSeries, fetchSeriesProgress } from '../api'
+import BackToLibraryButton from '../components/BackToLibraryButton.vue'
 import MediaBadges from '../components/MediaBadges.vue'
 import { flattenEpisodeIds, startSequential, startShuffle } from '../playlist'
 
@@ -171,12 +172,7 @@ function playEpisode(ep) {
 
 <template>
   <div>
-    <RouterLink
-      to="/"
-      class="mb-8 inline-flex text-xs font-medium uppercase tracking-[0.18em] text-zinc-500 transition hover:text-rose-400"
-    >
-      ← Library
-    </RouterLink>
+    <BackToLibraryButton />
 
     <p v-if="loading" class="text-sm text-zinc-500">Loading…</p>
     <p v-else-if="error" class="text-sm text-rose-400">{{ error }}</p>
@@ -195,13 +191,26 @@ function playEpisode(ep) {
         />
         <div class="min-w-0 flex-1">
           <p class="mb-3 text-xs font-medium uppercase tracking-[0.22em] text-rose-400">
-            Series
+            {{ show.movieFranchise ? 'Movies' : 'Series' }}
           </p>
           <h1 class="text-4xl font-semibold tracking-tight text-white sm:text-5xl">
             {{ show.title }}
           </h1>
+          <p v-if="show.tags?.length" class="mt-3 flex flex-wrap gap-2">
+            <RouterLink
+              v-for="tagId in show.tags"
+              :key="tagId"
+              :to="{ name: 'tag', params: { tagId } }"
+              class="rounded-full border border-white/10 bg-zinc-900 px-3 py-1 text-xs text-zinc-300 transition hover:border-rose-500/40 hover:text-white"
+            >
+              {{ tagId === 'disney' ? 'Disney' : tagId }}
+            </RouterLink>
+          </p>
           <p class="mt-3 flex flex-wrap items-center gap-2 text-sm text-zinc-400">
-            <span>
+            <span v-if="show.movieFranchise">
+              {{ show.episodeCount }} movie{{ show.episodeCount === 1 ? '' : 's' }}
+            </span>
+            <span v-else>
               {{ show.seasonCount }} group{{ show.seasonCount === 1 ? '' : 's' }}
               · {{ show.episodeCount }} episode{{ show.episodeCount === 1 ? '' : 's' }}
             </span>

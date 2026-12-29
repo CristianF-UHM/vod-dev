@@ -193,6 +193,15 @@ async function loadNormalize() {
  * @param {string} resourcesDir
  * @param {{ onReplaced?: (info: { input: string, output: string }) => void }} [opts]
  */
+function reportProgress(fn, info) {
+  if (typeof fn !== 'function') return;
+  try {
+    fn(info);
+  } catch {
+    /* progress must not fail even volume */
+  }
+}
+
 async function levelPlaybackFiles(resourcesDir, opts = {}) {
   const onReplaced = opts.onReplaced || (() => {});
   let normalizeFile;
@@ -207,53 +216,61 @@ async function levelPlaybackFiles(resourcesDir, opts = {}) {
   let leveled = 0;
   let failed = 0;
   let skipped = 0;
+  let processed = 0;
+  reportProgress(opts.onProgress, { done: 0, total: files.length, file: null });
 
   const skippedShows = new Set();
   for (const file of files) {
     const rel = path.relative(resourcesDir, file);
-    if (evenVolumeOptOut(file, resourcesDir)) {
-      const showDir = optOutDir(file, resourcesDir);
-      if (!skippedShows.has(showDir)) {
-        skippedShows.add(showDir);
-        console.log(`Even volume skipped: ${path.relative(resourcesDir, showDir)} (.skip-even)`);
-      }
-      skipped += 1;
-      continue;
-    }
-    const dest = path.join(path.dirname(file), `${path.basename(file, path.extname(file))}.even.mp4`);
-    if (fs.existsSync(dest)) {
-      skipped += 1;
-      console.log(`Even volume skipped: ${rel} (destination already exists)`);
-      continue;
-    }
-    if (!(await mediaStarts(file))) {
-      console.log(`Even volume rebuilding: ${rel} (the file does not decode)`);
-      const rebuilt = await rebuildBrokenMp4(file);
-      if (!rebuilt) {
-        failed += 1;
-        console.warn(`Even volume failed: ${rel} — the file does not decode`);
-        continue;
-      }
-    }
-    console.log(`Even volume input:  ${rel}`);
+    reportProgress(opts.onFileStart, { file, index: processed, total: files.length });
     try {
-      const output = await normalizeFile(file, { replace: false, force: false });
-      const outRel = path.relative(resourcesDir, output);
-      console.log(`Even volume output: ${outRel}`);
-      if (path.resolve(output) !== path.resolve(file) && fs.existsSync(output)) {
-        fs.unlinkSync(file);
-        console.log('Even volume source: replaced');
-      }
-      leveled += 1;
-      onReplaced({ input: file, output });
-    } catch (err) {
-      if (err && err.code === 'ALREADY_LEVELED') {
+      if (evenVolumeOptOut(file, resourcesDir)) {
+        const showDir = optOutDir(file, resourcesDir);
+        if (!skippedShows.has(showDir)) {
+          skippedShows.add(showDir);
+          console.log(`Even volume skipped: ${path.relative(resourcesDir, showDir)} (.skip-even)`);
+        }
         skipped += 1;
-        console.log(`Even volume skipped: ${rel} (${err.message})`);
         continue;
       }
-      failed += 1;
-      console.warn(`Even volume failed: ${rel} — ${err.message || err}`);
+      const dest = path.join(path.dirname(file), `${path.basename(file, path.extname(file))}.even.mp4`);
+      if (fs.existsSync(dest)) {
+        skipped += 1;
+        console.log(`Even volume skipped: ${rel} (destination already exists)`);
+        continue;
+      }
+      if (!(await mediaStarts(file))) {
+        console.log(`Even volume rebuilding: ${rel} (the file does not decode)`);
+        const rebuilt = await rebuildBrokenMp4(file);
+        if (!rebuilt) {
+          failed += 1;
+          console.warn(`Even volume failed: ${rel} — the file does not decode`);
+          continue;
+        }
+      }
+      console.log(`Even volume input:  ${rel}`);
+      try {
+        const output = await normalizeFile(file, { replace: false, force: false });
+        const outRel = path.relative(resourcesDir, output);
+        console.log(`Even volume output: ${outRel}`);
+        if (path.resolve(output) !== path.resolve(file) && fs.existsSync(output)) {
+          fs.unlinkSync(file);
+          console.log('Even volume source: replaced');
+        }
+        leveled += 1;
+        onReplaced({ input: file, output });
+      } catch (err) {
+        if (err && err.code === 'ALREADY_LEVELED') {
+          skipped += 1;
+          console.log(`Even volume skipped: ${rel} (${err.message})`);
+          continue;
+        }
+        failed += 1;
+        console.warn(`Even volume failed: ${rel} — ${err.message || err}`);
+      }
+    } finally {
+      processed += 1;
+      reportProgress(opts.onProgress, { done: processed, total: files.length, file });
     }
   }
 

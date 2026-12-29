@@ -22,6 +22,7 @@ const { organizeMedia } = require('./organize');
 const { convertAllSrtInDir } = require('./srtToVtt');
 const {
   buildCatalog,
+  buildLibraryCatalog,
   libraryIndex,
   publicMovie,
   publicSeriesDetail,
@@ -36,14 +37,37 @@ const {
   isPathInside,
 } = require('./library');
 const { generateAllPosters, ensurePoster, attachCachedPosters } = require('./posters');
-const { createRemuxQueue, listMkvRecursive } = require('./remux');
+const { createRemuxQueue, listRemuxSources } = require('./remux');
 const { levelPlaybackFiles } = require('./levelVolume');
 const { ensureSubtitlesForVideo, ensureSubtitlesInDir } = require('./extractSubs');
 const { createProgressStore } = require('./progress');
 const { flattenVtt } = require('./vttLayout');
 
-const PORT = 5000;
-const RESOURCES_DIR = path.join(__dirname, '..', 'resources');
+const PORT = Number(process.env.PORT) || 5000;
+const HOST = process.env.HOST || '0.0.0.0';
+/** stream: organize and serve. This PC leaves the variable unset and keeps the full boot. */
+const STREAM_ROLE = process.env.LUMEN_ROLE === 'stream';
+/**
+ * One library on this PC. On the server, LUMEN_LIBRARY_DIRS is a list
+ * (Linux `:` separator): the Samsung library and the 2 TB media folder.
+ * Anything outside those folders, including /mnt/library/files, is never scanned.
+ */
+function libraryRootsFromEnv() {
+  const listed = process.env.LUMEN_LIBRARY_DIRS;
+  if (listed && listed.trim()) {
+    return listed
+      .split(path.delimiter)
+      .map((entry) => entry.trim())
+      .filter(Boolean)
+      .map((entry) => path.resolve(entry));
+  }
+  if (process.env.RESOURCES_DIR) return [path.resolve(process.env.RESOURCES_DIR)];
+  return [path.join(__dirname, '..', 'resources')];
+}
+
+const LIBRARY_ROOTS = libraryRootsFromEnv();
+const RESOURCES_DIR = LIBRARY_ROOTS[0];
+const FRONTEND_DIST = path.join(__dirname, '..', 'frontend', 'dist');
 const POSTER_CACHE_DIR = path.join(RESOURCES_DIR, '.cache', 'posters');
 const PROGRESS_FILE = path.join(RESOURCES_DIR, '.cache', 'progress.json');
 const progressStore = createProgressStore(PROGRESS_FILE);
@@ -65,7 +89,13 @@ function contentTypeFor(filePath) {
 }
 
 function assertUnderResources(absPath) {
-  return absPath && isPathInside(RESOURCES_DIR, absPath) && fs.existsSync(absPath);
+  if (!absPath || !fs.existsSync(absPath)) return false;
+  return LIBRARY_ROOTS.some((root) => isPathInside(root, absPath));
+}
+
+function rebuildCatalog() {
+  catalog = buildLibraryCatalog(LIBRARY_ROOTS);
+  return catalog;
 }
 
 /**
@@ -165,7 +195,7 @@ async function onRemuxFileReady({ mkvPath, mp4Path, outputs }) {
     }
   } else {
     // New file (show movie, just-organized special) was not in the last scan.
-    catalog = buildCatalog(RESOURCES_DIR);
+    rebuildCatalog();
     const added = applyRemuxToCatalog(catalog, { mkvPath, mp4Path: primary, outputs });
     console.log(
       added
@@ -177,25 +207,27 @@ async function onRemuxFileReady({ mkvPath, mp4Path, outputs }) {
 
 /** Fast path so :5000 accepts connections before long FFmpeg work. */
 const bootReady = (async () => {
-  const organized = organizeMedia(RESOURCES_DIR);
-  for (const item of organized.moved) {
-    const subNote = item.subtitles.length ? ` (+ ${item.subtitles.join(', ')})` : '';
-    const mergeNote = item.mergedInto ? ` [merged → ${item.mergedInto}]` : '';
-    console.log(`Organized (${item.type}): ${item.from} → ${item.to}${subNote}${mergeNote}`);
-  }
-  for (const item of organized.skipped) {
-    console.log(`Organize skipped: ${item.file} (${item.reason})`);
+  for (const root of LIBRARY_ROOTS) {
+    const organized = organizeMedia(root);
+    for (const item of organized.moved) {
+      const subNote = item.subtitles.length ? ` (+ ${item.subtitles.join(', ')})` : '';
+      const mergeNote = item.mergedInto ? ` [merged → ${item.mergedInto}]` : '';
+      console.log(`Organized (${item.type}): ${item.from} → ${item.to}${subNote}${mergeNote}`);
+    }
+    for (const item of organized.skipped) {
+      console.log(`Organize skipped: ${item.file} (${item.reason})`);
+    }
+
+    const { converted, skipped } = convertAllSrtInDir(root);
+    for (const file of converted) {
+      console.log(`Converted SRT → VTT: ${path.relative(root, file)}`);
+    }
+    for (const file of skipped) {
+      console.log(`VTT up to date: ${path.relative(root, file)}`);
+    }
   }
 
-  const { converted, skipped } = convertAllSrtInDir(RESOURCES_DIR);
-  for (const file of converted) {
-    console.log(`Converted SRT → VTT: ${path.relative(RESOURCES_DIR, file)}`);
-  }
-  for (const file of skipped) {
-    console.log(`VTT up to date: ${path.relative(RESOURCES_DIR, file)}`);
-  }
-
-  catalog = buildCatalog(RESOURCES_DIR);
+  rebuildCatalog();
 
   remuxQueue = createRemuxQueue({
     concurrency: 2,
@@ -208,8 +240,22 @@ const bootReady = (async () => {
   });
 })();
 
-/** Runs after listen — does not block Vite proxy. */
+/** Runs after listen — does not block the first page load. */
 async function runBackgroundBoot() {
+  if (STREAM_ROLE) {
+    try {
+      await generateAllPosters(catalog, POSTER_CACHE_DIR);
+    } catch (err) {
+      console.warn('Poster generation warning:', err.message || err);
+    }
+    rebuildCatalog();
+    attachCachedPosters(catalog, POSTER_CACHE_DIR);
+    backgroundBoot = false;
+    catalog.lastUpdated = Date.now();
+    console.log('Background boot finished (stream: cached posters, no remux or even volume).');
+    return;
+  }
+
   try {
     const subSummary = await ensureSubtitlesInDir(RESOURCES_DIR, { concurrency: 2 });
     console.log(
@@ -217,16 +263,16 @@ async function runBackgroundBoot() {
         `image-only ${subSummary.imageOnly}, none ${subSummary.none}`
     );
     // Refresh CC / audio badges now that sidecars exist
-    catalog = buildCatalog(RESOURCES_DIR);
+    rebuildCatalog();
   } catch (err) {
     console.warn(`Subs ladder warning: ${err.message || err}`);
   }
 
   try {
-    const remuxEnqueued = await remuxQueue.enqueueMissingMp4s(RESOURCES_DIR, listMkvRecursive);
+    const remuxEnqueued = await remuxQueue.enqueueMissingMp4s(RESOURCES_DIR, listRemuxSources);
     if (remuxEnqueued > 0) {
       console.log(
-        `Remux queue: ${remuxEnqueued} MKV(s) pending → per-language MP4(s) (keeping originals)`
+        `Remux queue: ${remuxEnqueued} video(s) pending → per-language MP4(s) (keeping originals)`
       );
     }
   } catch (err) {
@@ -253,7 +299,7 @@ async function runBackgroundBoot() {
     await remuxQueue.whenIdle();
     const volume = await levelPlaybackFiles(RESOURCES_DIR, {
       onReplaced() {
-        catalog = buildCatalog(RESOURCES_DIR);
+        rebuildCatalog();
         attachCachedPosters(catalog, POSTER_CACHE_DIR);
       },
     });
@@ -262,7 +308,7 @@ async function runBackgroundBoot() {
         `Even volume: leveled ${volume.leveled}, failed ${volume.failed}, already done ${volume.skipped}`
       );
     }
-    catalog = buildCatalog(RESOURCES_DIR);
+    rebuildCatalog();
     attachCachedPosters(catalog, POSTER_CACHE_DIR);
   } catch (err) {
     console.warn(`Even volume warning: ${err.message || err}`);
@@ -292,7 +338,7 @@ app.use(express.json({ limit: '64kb' }));
 // ---------------------------------------------------------------------------
 
 /**
- * GET /library — full catalog summaries for the library home.
+ * GET /library — full catalog summaries for the library home, including tags.
  */
 app.get('/library', (_req, res) => {
   res.json(libraryIndex(catalog));
@@ -493,6 +539,16 @@ app.get('/meta', (_req, res) => {
   });
 });
 
+// Production UI. Dev keeps using Vite and never builds frontend/dist.
+const distIndex = path.join(FRONTEND_DIST, 'index.html');
+if (fs.existsSync(distIndex)) {
+  app.use(express.static(FRONTEND_DIST));
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+    res.sendFile(distIndex);
+  });
+}
+
 // ---------------------------------------------------------------------------
 // 6. Listen ASAP (background boot continues after bind)
 // ---------------------------------------------------------------------------
@@ -510,16 +566,21 @@ bootReady
     console.warn('Boot warning:', err.message || err);
   })
   .finally(() => {
-    app.listen(PORT, () => {
-      console.log(`VOD backend on http://localhost:${PORT}`);
-      console.log(`Library: http://localhost:${PORT}/library`);
+    app.listen(PORT, HOST, () => {
+      console.log(`VOD backend on http://${HOST}:${PORT}`);
+      console.log(`Library: http://${HOST}:${PORT}/library`);
+      console.log(`Libraries: ${LIBRARY_ROOTS.join(', ')}`);
       console.log(`Movies: ${catalog.movies.length} · Series: ${catalog.series.length}`);
       if (catalog.movies.length === 0 && catalog.series.length === 0) {
         console.warn(
           'Warning: empty library. Add files under resources/Movies or resources/TV (see README).'
         );
       }
-      console.log('Continuing subs / remux / posters in background…');
+      console.log(
+        STREAM_ROLE
+          ? 'Continuing cached posters in background (stream role)…'
+          : 'Continuing subs / remux / posters in background…'
+      );
       runBackgroundBoot().catch((err) => {
         backgroundBoot = false;
         console.warn('Background boot failed:', err.message || err);

@@ -6,7 +6,12 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node server.js",
-    "organize": "node runOrganize.js"
+    "organize": "node runOrganize.js",
+    "prepare": "node prepare.js",
+    "transfer": "node transfer.js",
+    "clean": "node clean.js",
+    "pull-tags": "node tagsSync.js pull",
+    "push-tags": "node tagsSync.js push"
   },
   "keywords": [],
   "author": "",

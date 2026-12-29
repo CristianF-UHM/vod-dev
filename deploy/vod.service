@@ -1,0 +1,22 @@
+[Unit]
+Description=Lumen VOD
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=cristian
+Group=cristian
+WorkingDirectory=/opt/vod
+Environment=NODE_ENV=production
+Environment=PORT=5000
+Environment=HOST=0.0.0.0
+Environment=RESOURCES_DIR=/mnt/scratch/library
+Environment=LUMEN_LIBRARY_DIRS=/mnt/scratch/library:/mnt/library/media
+Environment=LUMEN_ROLE=stream
+ExecStart=/usr/bin/node /opt/vod/backend/server.js
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

@@ -77,7 +77,10 @@ function normalizeLang(raw) {
   if (!code || code === 'und') return null;
   if (code === 'eng') return 'en';
   if (code === 'jpn' || code === 'jp') return 'ja';
+  if (code === 'spa' || code === 'esp' || code === 'es') return 'es';
+  if (code === 'pol' || code === 'pl') return 'pl';
   if (code.startsWith('en')) return 'en';
+  if (code.startsWith('ja')) return 'ja';
   if (code.length >= 2) return code.slice(0, 2);
   return code;
 }
@@ -562,6 +565,15 @@ async function ensureSubtitlesInDir(dir, opts = {}) {
   };
 
   let i = 0;
+  let doneCount = 0;
+  const onProgress = opts.onProgress;
+  if (typeof onProgress === 'function') {
+    try {
+      onProgress({ done: 0, total: videos.length, videoPath: null });
+    } catch {
+      /* progress must not fail the subtitle pass */
+    }
+  }
   async function worker() {
     while (i < videos.length) {
       const idx = i;
@@ -593,6 +605,14 @@ async function ensureSubtitlesInDir(dir, opts = {}) {
       } catch (err) {
         console.warn(`Subs ensure failed: ${videoPath} — ${err.message || err}`);
         summary.none += 1;
+      }
+      doneCount += 1;
+      if (typeof onProgress === 'function') {
+        try {
+          onProgress({ done: doneCount, total: videos.length, videoPath });
+        } catch {
+          /* progress must not fail the subtitle pass */
+        }
       }
     }
   }
@@ -658,19 +678,42 @@ function probeAudioTracksSync(mediaPath) {
   return formatAudioTracks(probeStreamsSync(mediaPath));
 }
 
+const KEEP_AUDIO_LANGS = new Set(['en', 'es', 'ja']);
+
+function audioKeepCode(stream) {
+  let lang = normalizeLang(stream?.tags?.language);
+  if (!lang) {
+    const blob = String(stream?.tags?.title || '').toLowerCase();
+    if (/english|\beng\b/.test(blob)) lang = 'en';
+    else if (/spanish|espa|castellano|\besp\b/.test(blob)) lang = 'es';
+    else if (/japanese|\bjpn\b|\bjap\b/.test(blob)) lang = 'ja';
+  }
+  return lang;
+}
+
 /**
- * Order audio stream indexes for remux: English first, then Japanese, then rest.
- * Browsers that only play track 0 (Chrome) get English by default.
+ * Audio tracks to remux: English, Spanish, and Japanese, one stream each.
+ * Any other language is dropped. If none of those three exist, the first
+ * audio stream is kept so the file still has sound.
  */
 function orderedAudioStreamIndexes(streams) {
-  const audio = streams.filter((s) => s.codec_type === 'audio');
-  const rank = (s) => {
-    const l = normalizeLang(s.tags?.language);
-    if (l === 'en') return 0;
-    if (l === 'ja') return 1;
-    return 2;
-  };
-  return [...audio].sort((a, b) => rank(a) - rank(b) || a.index - b.index);
+  const audio = (streams || []).filter((s) => s.codec_type === 'audio');
+  const tagged = audio.map((stream) => ({ stream, lang: audioKeepCode(stream) }));
+  const preferred = tagged.filter((item) => KEEP_AUDIO_LANGS.has(item.lang));
+  const chosen = preferred.length > 0 ? preferred : tagged.slice(0, 1);
+  const rank = (lang) => (lang === 'en' ? 0 : lang === 'es' ? 1 : lang === 'ja' ? 2 : 3);
+  const sorted = [...chosen].sort(
+    (a, b) => rank(a.lang) - rank(b.lang) || a.stream.index - b.stream.index
+  );
+  const seen = new Set();
+  const out = [];
+  for (const item of sorted) {
+    const key = item.lang || `idx${item.stream.index}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item.stream);
+  }
+  return out;
 }
 
 module.exports = {

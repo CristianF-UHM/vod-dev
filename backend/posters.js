@@ -23,8 +23,13 @@ const FRAME_FRACTION_MIN = 0.04;
 const FRAME_FRACTION_MAX = 0.1;
 const FRAME_FRACTION = 0.1; // used when RANDOM_FRAME_ON_BOOT is false
 
+function randomFrameOnBoot() {
+  if (process.env.LUMEN_ROLE === 'stream') return false;
+  return RANDOM_FRAME_ON_BOOT;
+}
+
 function pickFrameFraction() {
-  if (!RANDOM_FRAME_ON_BOOT) return FRAME_FRACTION;
+  if (!randomFrameOnBoot()) return FRAME_FRACTION;
   return FRAME_FRACTION_MIN + Math.random() * (FRAME_FRACTION_MAX - FRAME_FRACTION_MIN);
 }
 // ---------------------------------------------------------------------------
@@ -156,8 +161,15 @@ async function ensurePoster(item, cacheDir) {
   const videoPath = item.type === 'series' ? item.posterVideoPath : item.videoPath;
   const title = item.title || 'Untitled';
 
+  // Stream role reuses a JPEG that is already on disk. This PC still picks a new frame.
+  if (process.env.LUMEN_ROLE === 'stream' && fs.existsSync(jpgPath)) {
+    item.posterPath = jpgPath;
+    item.posterSource = 'frame';
+    return { id: item.id, source: 'frame', skipped: true };
+  }
+
   // Skip regenerate only in the stable (non-TEMP) mode.
-  if (!RANDOM_FRAME_ON_BOOT && videoPath && cacheFresh(jpgPath, videoPath)) {
+  if (!randomFrameOnBoot() && videoPath && cacheFresh(jpgPath, videoPath)) {
     item.posterPath = jpgPath;
     item.posterSource = 'frame';
     return { id: item.id, source: 'frame', skipped: true };

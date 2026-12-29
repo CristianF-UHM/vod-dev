@@ -90,6 +90,12 @@ vod-dev-main/
 │   ├── posters.js         # ffmpeg frame / SVG title card
 │   ├── srtToVtt.js        # recursive SRT→VTT + subtitle matching
 │   ├── progress.js        # watch progress in resources/.cache/progress.json
+│   ├── cliProgress.js     # prepare/transfer terminal percent meter
+│   ├── prepare.js         # organize / subs / remux / even volume, then exit
+│   ├── transfer.js        # copy finished playback files to the server library
+│   ├── clean.js           # delete local leftovers after a title is on the server
+│   ├── tags.js            # title-tags.json helpers
+│   ├── tagsSync.js        # pull/push title-tags.json
 │   └── package.json       # express, cors (CommonJS)
 ├── frontend/
 │   ├── vite.config.js     # @vitejs/plugin-vue + @tailwindcss/vite
@@ -105,7 +111,8 @@ vod-dev-main/
 ├── resources/             # Movies/ TV/ + .cache/posters/ (gitignored)
 ├── docs/
 │   ├── HOW_IT_WORKS.md
-│   └── ARCHITECTURE.md
+│   ├── ARCHITECTURE.md
+│   └── DEPLOYMENT.md
 ├── package.json           # concurrently
 └── README.md
 ```
@@ -139,7 +146,7 @@ Backend process start  (server.js)
    11. buildCatalog + attachCachedPosters
 
 Browser page load (:5173)
-  → GET /library → Movies + series grids
+  → GET /library → home rows (TV, movies, tags)
 
 User opens a series
   → GET /library/series/:id → seasons / episodes
@@ -235,7 +242,7 @@ The catalog is in memory. It is rebuilt on boot, after the subtitle pass, when a
 | Source audio | Files written | MKV |
 | --- | --- | --- |
 | One track | `Title.mp4` | kept |
-| Several tracks | `Title.en.mp4`, `Title.ja.mp4`, … English first, then Japanese, then the rest | kept |
+| English, Spanish, and/or Japanese | `Title.en.mp4`, `Title.es.mp4`, `Title.ja.mp4` for each of those present. One of them stays `Title.mp4` | kept |
 
 A language copy is **done** when either the plain MP4 or the even MP4 exists (`languageCopyReady`). After `Title.en.mp4` is deleted in favor of `Title.en.even.mp4`, the next boot must not remux that MKV again. Forgetting the `.even` check rebuilds the language copy on every boot and then levels it again.
 
@@ -288,7 +295,7 @@ CLI exits `0` when every file succeeded or was already leveled, `1` when any fil
 | `Title.mp4` + `Title.mkv` | `Title.even.mp4` | MKV + even MP4 |
 | `Title.en.mp4` + `Title.ja.mp4` + `Title.mkv` | `Title.en.even.mp4` and `Title.ja.even.mp4` | MKV + both even MP4s |
 
-The MKV is not deleted. Moving originals to an archive disk, and deleting them only after the even file is verified, is not built. Do not add that delete as a side effect of a boot.
+The MKV is not deleted by boot, prepare, or transfer. `npm run clean` deletes a local original only after the matching playback file is already on a server library. Do not add that delete as a side effect of a boot.
 
 **What gets queued.** `listUnleveledMp4s` walks for `.mp4`, skips dot-directories, `.partial.`, names that already end in `.even`, and any file whose `.even` sibling already exists. If a title has language-suffixed copies (`en`, `ja`), those are leveled and the unsuffixed MP4 is not a second job. Files are processed one at a time, in path order.
 
@@ -388,7 +395,7 @@ app.use(
 
 | Endpoint | Returns |
 | --- | --- |
-| `GET /library` | `{ movies, series }` summaries (posters, counts) |
+| `GET /library` | `{ movies, series, tags }` summaries (posters, counts, title tags) |
 | `GET /library/movies/:id` | Movie detail |
 | `GET /library/series/:id` | Series + seasons/episodes |
 | `GET /library/items/:id` | Movie or episode (watch page) |
@@ -486,7 +493,10 @@ Difference: SRT→VTT is a tiny text rewrite; posters and transcode need `ffmpeg
 
 | Route | View |
 | --- | --- |
-| `/` | `LibraryView` — movies + shows grids |
+| `/` | `LibraryView` — short TV, untagged movie, and tag rows |
+| `/movies` | `BrowseView` — movies with no tags |
+| `/shows` | `BrowseView` — TV shows with no tags |
+| `/tags/:tagId` | `BrowseView` — every title with that tag |
 | `/movie/:id` | `MovieView` |
 | `/show/:id` | `SeriesView` — seasons / episode list |
 | `/watch/:id` | `WatchView` — poster → `<video>` |
@@ -501,7 +511,7 @@ const captions = computed(() => hasSubtitles ? subtitleUrl(id) : null)
 
 | Phase | DOM | Network |
 | --- | --- | --- |
-| Library | Poster grids | `GET /library` |
+| Library | Home rows and browse pages | `GET /library` |
 | Series page | Episode rows | `GET /library/series/:id` |
 | Watch, not playing | Poster + play button | `GET /library/items/:id`, `/poster/:id` |
 | Watch, playing | `<video>` (+ optional `<track>`) | Range GETs to `/video/:id`; VTT fetch |
@@ -651,24 +661,26 @@ DevTools: Network (`video` / `subtitles` / `poster`), Media panel (buffered rang
 
 ## 12. Deployment
 
-Nothing in this section is implemented. There is no systemd unit, no `RESOURCES_DIR` env var, no production static server, and no copy-to-archive script. The library path is hardcoded in `server.js` to `resources/` next to the repo. `npm run dev` is the only way the app runs today: Vite on 5173 proxying to Express on 5000.
+The live notes for this box are [DEPLOYMENT.md](./DEPLOYMENT.md). This section is the behavior the code actually has.
 
-The intended split is two machines.
+`npm run dev` on this PC is unchanged: Vite on 5173 proxies to Express on 5000, and the library is `resources/` next to the repo. The server is a second process with three environment variables:
 
-**This PC prepares files.** Organize, remux, and even volume stay here. The even-volume tool is installed at the Windows path in §5.2.4, and ffmpeg work is heavy. A file is ready to leave when `Title.even.mp4` (and `Title.ja.even.mp4` when that track exists) has a real size and there is no sibling `.partial.mp4`. Trust the files, not the boot log.
+| Variable | This PC | Server |
+| --- | --- | --- |
+| `RESOURCES_DIR` | unset → `resources/` | set, but ignored when `LUMEN_LIBRARY_DIRS` is set |
+| `LUMEN_LIBRARY_DIRS` | unset → the one `resources/` folder | `/mnt/scratch/library:/mnt/library/media` |
+| `LUMEN_ROLE` | unset → full boot | `stream` |
+| `PORT` / `HOST` | `5000` / `0.0.0.0` | same |
 
-**A small Linux box only plays.** A mini PC on the LAN, or a Pi used the same way. It should not organize, remux, level, or pick a new poster frame on every boot. Those jobs are slow, and the even-volume tool is not installed there. If the current `server.js` is started on that box unchanged, it will still try all of them: remux will run, posters will regenerate (`RANDOM_FRAME_ON_BOOT`), and even volume will no-op with `missingTool` because `normalize.js` is absent. That is the wrong boot for a player. The player needs a switch that skips organize, remux, and even volume, and poster generation that reuses the JPEG cache.
+**This PC prepares files.** Organize, remux, subtitle extract, posters, and even volume stay here. `npm run prepare` does that file work and exits, without listening and without poster frames. `npm run prepare` and `npm run transfer` print a terminal percent while they run (`cliProgress.js`). Prepare shows whole-run percent, the current stage, files done, and the current file. Transfer shows byte percent, file count, and the current file. A redirected log prints those same lines without rewriting the terminal. `npm run dev` still does the full boot, including posters, because the backend starts with it. Boot logs stay the same. `progress.js` is watch progress, not this meter. The even-volume tool is the Windows path in §5.2.4. A file is ready to leave when `Title.even.mp4` (and `Title.ja.even.mp4` when that track exists) has a real size and there is no sibling `.partial.mp4`. After transfer, `npm run clean` removes the local original and leftovers for titles whose playback file is already on the server.
 
-What has to change before that box is the server:
+**The server organizes and streams.** `LUMEN_ROLE=stream` still runs `organizeMedia` and SRT→VTT, builds the catalog, and serves. It does not enqueue remux, probe every MKV for subtitles, or call even volume. A JPEG already in `.cache/posters` is reused. `RANDOM_FRAME_ON_BOOT` stays on for this PC only. If `frontend/dist/index.html` exists, Express serves that build on the same port as the API, with a fallback so `/watch/:id` loads the Vue app. Phones and the TV use `http://<server-ip>:5000`.
 
-1. **Library path.** Point the app at a mounted disk, for example `/mnt/ssd/library`, with only `TV/` and `Movies/` on it. Do not leave it on `resources/` inside the git checkout.
-2. **One port.** `npm run build --prefix frontend`, then Express (or nginx) serves `frontend/dist` and the API together. Phones and the TV open `http://<server-ip>/`, not `:5173`.
-3. **Process manager.** systemd starts that one process and restarts it after a crash. App updates are `git pull`, `npm install` when the lockfile changed, rebuild the frontend, restart the service.
-4. **Drop files from Windows.** Samba on the Linux box, with a mapped drive. Copy the even MP4 plus `Title.subs.json` and the `.vtt` files. Do not copy `resources/.cache` (watch progress and poster churn). After a copy, restart the service. The catalog is in memory and does not notice new files otherwise.
-5. **Originals.** The MKV (and any unleveled MP4) goes to a second disk used as an archive, not into the streaming folders. The even MP4 cannot be turned back into the source audio; the video bits are the same, the audio is not. Verify sizes on both copies before deleting the copy on this PC. One failed file should not stop the rest of the season. That sync script is not written.
-6. **Posters on the player.** Generate them once, or copy the JPEG cache once, then leave `RANDOM_FRAME_ON_BOOT` off so a reboot does not re-extract a frame from every episode.
+systemd runs that one process. The unit is [deploy/vod.service](../deploy/vod.service). Updates are [deploy/update.sh](../deploy/update.sh): `git pull`, install, rebuild the frontend, restart. Start, stop, and follow the log with `systemctl` and `journalctl -u vod -f`, as written in the deployment note.
 
-Ethernet between this PC and the Linux box is enough. The archive disk is a second USB device on the server (or a folder on this PC until then). It is not a second app and it does not plug into the router by itself.
+The catalog is still in memory. A copy onto the Samba share is invisible until `sudo systemctl restart vod`. Trees already under `Movies/` and `TV/` are not reorganized, so a moved episode or an edited `Title.subs.json` stays where you put it. The id is a hash of the path, so a rename orphans watch progress.
+
+The server scans two library roots (`LUMEN_LIBRARY_DIRS`): the Samsung folder `/mnt/scratch/library` (`L:`), which keeps the shows already there, and `/mnt/library/media` on the OS disk, which is where `npm run transfer` adds new playback files. That command does not replace or delete files already in that folder. `/mnt/library/files` is not a root. How to add a title is [DEPLOYMENT.md](./DEPLOYMENT.md#add-media).
 
 ## 13. Related docs
 
@@ -677,4 +689,5 @@ Ethernet between this PC and the Linux box is enough. The archive disk is a seco
 | [HOW_IT_WORKS.md](./HOW_IT_WORKS.md) | Elementary, top-down fundamentals |
 | [ARCHITECTURE.md](./ARCHITECTURE.md) | This file |
 | [../README.md](../README.md) | Quick start |
+| [DEPLOYMENT.md](./DEPLOYMENT.md) | This server: disks, stream role, start/stop, updates |
 | `c:\Users\flore\volume-normalization\volume-normalizing-tool\README.md` | The even-volume script itself (outside this repo) |

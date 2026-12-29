@@ -29,7 +29,7 @@ Core idea: the player asks for the video over HTTP. The backend answers with **b
 ## 2. What happens when you browse and hit Play
 
 1. Open `http://localhost:5173`.
-2. Page loads → frontend calls `GET /library` and shows movie/show posters.
+2. Page loads → frontend calls `GET /library` and shows short rows for untagged TV, untagged movies, and tags such as Disney. A missing, null, or empty tag list counts as untagged. A film-only set such as Harry Potter sits in the Movies row. **Show more** opens the full list for that row.
 3. Click a series → `GET /library/series/:id` lists seasons and episodes.
 4. Click Play (movie or episode) → `/watch/:id` shows a poster, then swaps in `<video>`.
 5. Browser requests `GET /video/:id` (often with a `Range` header).
@@ -53,9 +53,12 @@ vod-dev-main/
 │   ├── levelVolume.js # MP4 → Title.even.mp4, then delete the plain MP4
 │   ├── extractSubs.js # text subs out of the MKV
 │   ├── posters.js     # ffmpeg frame / title card
-│   └── srtToVtt.js    # boot-time SRT → VTT conversion
+│   ├── srtToVtt.js    # boot-time SRT → VTT conversion
+│   ├── prepare.js     # same file work as boot, then exit
+│   ├── transfer.js    # copy finished playback files to the server
+│   └── cliProgress.js # percent meter for prepare and transfer
 ├── resources/         # Movies/ TV/ layout (see README)
-└── docs/              # this guide + architecture
+└── docs/              # this guide + architecture + deployment
 ```
 
 | Folder | Responsibility |
@@ -88,11 +91,13 @@ Backend code does not hot-reload. Stop `npm run dev` and start it again after a 
 **After listen**
 
 4. Pull text subtitles out of each MKV into `Title.subs.json` and `Title.subN.vtt`.
-5. Remux each MKV that does not already have a playback MP4. Video is copied, not re-encoded. Audio becomes AAC. One audio track stays `Title.mp4`. Two or more become `Title.en.mp4` and `Title.ja.mp4`. The MKV is kept.
+5. Remux each MKV that does not already have a playback MP4. Video is copied, not re-encoded. Audio becomes AAC. Only English, Spanish, and Japanese are kept. One of those stays `Title.mp4`. Two or three become `Title.en.mp4`, `Title.es.mp4`, and `Title.ja.mp4`. Other languages are skipped. The MKV is kept.
 6. Generate posters into `resources/.cache/posters/`.
 7. Even volume, one file at a time. See §4.2.
 
 Restart the backend after dropping new media. The catalog is not watching the disk.
+
+On this PC, `npm run prepare` does that same file work and exits, without starting the server or picking posters. The terminal shows a percent for the current stage and for the whole run until `Prepare finished`. `npm run transfer` then copies the finished playback files to the server and shows percent, file count, and bytes copied. `npm run dev` boot logs stay the same.
 
 ### 4.2 Even volume
 
@@ -153,7 +158,7 @@ If `buildCatalog` runs again after posters exist, poster URLs 404 until the cach
 | Tool | Job |
 | --- | --- |
 | **Vue 3** | UI + reactive state |
-| **Vue Router** | Library → show → watch navigation |
+| **Vue Router** | Library → browse / show → watch navigation |
 | **Vite** | Dev server + hot reload; LAN listen + API proxy |
 | **Tailwind** | Utility CSS for the dark layout |
 
@@ -262,7 +267,7 @@ Phone/TV  --LAN-->  Router  --LAN-->  PC (Vite :5173 → proxy → Express :5000
 
 - Watch `/resources` so new files appear without restart
 - Enrich titles/posters from TMDB using the `metadata` stub
-- Play from a small Linux box later: this PC keeps preparing files (organize, remux, even volume). The other machine only serves finished `.even.mp4` files plus captions. That split is described in [ARCHITECTURE.md](./ARCHITECTURE.md) §12 and is not built yet. The library path is still `resources/` next to the repo, and `npm run dev` is still the only server.
+- The Ubuntu box streams the library with `LUMEN_ROLE=stream`: it organizes new drops and does not remux or run even volume. This PC still does that work. Details are in [ARCHITECTURE.md](./ARCHITECTURE.md) §12 and [DEPLOYMENT.md](./DEPLOYMENT.md).
 - 10-foot / remote-friendly UI if you use a TV browser often
 
 Deeper reference: [ARCHITECTURE.md](./ARCHITECTURE.md).

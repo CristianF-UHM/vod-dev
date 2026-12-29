@@ -7,7 +7,7 @@
  *      - Season folders or SxxEyy names → TV/{Series}/…
  *      - Movie folders that share a title (Harry Potter …) → TV/{Franchise}/Movies/
  *      - Otherwise each subfolder is its own movie (title from the folder)
- *      - One large file per movie: .mkv, then .mp4. .avi and tiny files are skipped.
+ *      - One large file per movie: .mkv, then .mp4, then .avi / .divx. Tiny files are skipped.
  *   3. Move video + matching .srt/.vtt into Movies/… or TV/…/Season XX/
  *   4. When a new series is ingested, pull title-matched Movies/ entries
  *      into TV/{Series}/Specials/ (franchise merge, e.g. JJK movie → show)
@@ -32,10 +32,10 @@ const { normalizeStem, overlapScore } = require('./srtToVtt');
 
 const RESERVED_ROOT_DIRS = new Set(['Movies', 'TV', 'inbox', '.cache']);
 const SUB_EXTS = ['.srt', '.vtt'];
-/** Samples and stubs. The short .avi copies in a movie folder are excluded by type, not size. */
-const MIN_VIDEO_BYTES = 80 * 1024 * 1024;
-/** Lower rank wins. .avi is omitted on purpose. */
-const INGEST_RANK = { '.mkv': 0, '.mp4': 1, '.m4v': 2, '.webm': 3, '.ogg': 4 };
+/** Samples and stubs. A real episode can sit under this (one VeggieTales file is ~62 MB). */
+const MIN_VIDEO_BYTES = 40 * 1024 * 1024;
+/** Lower rank wins. .avi / .divx are the episode when that is all the drop contains. */
+const INGEST_RANK = { '.mkv': 0, '.mp4': 1, '.m4v': 2, '.webm': 3, '.ogg': 4, '.avi': 5, '.divx': 6 };
 
 // ---------------------------------------------------------------------------
 // Path helpers
@@ -225,6 +225,24 @@ function listLooseRootVideos(resourcesDir) {
     }
   }
   return out;
+}
+
+function listInboxDropDirs(resourcesDir) {
+  const inboxDir = path.join(resourcesDir, 'inbox');
+  if (!fs.existsSync(inboxDir)) return [];
+  const out = [];
+  for (const entry of fs.readdirSync(inboxDir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+    out.push(path.join(inboxDir, entry.name));
+  }
+  return out;
+}
+
+/** A file under inbox/Show/… is named from that folder, not from the loose-file pass. */
+function isInboxDropVideo(resourcesDir, videoPath) {
+  const rel = path.relative(path.join(resourcesDir, 'inbox'), videoPath);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
+  return rel.includes(path.sep);
 }
 
 function listUnorganizedRootDirs(resourcesDir) {
@@ -784,6 +802,109 @@ function relocateVideo(videoPath, plan, resourcesDir, moved, skipped) {
 // Public API
 // ---------------------------------------------------------------------------
 
+function episodeTitleFromLooseName(stem, showTitle) {
+  let text = stripReleaseNoise(stem).replace(/^(?:19|20)\d{2}\s+/, '').trim();
+  const show = stripReleaseNoise(showTitle);
+  const compactShow = show.toLowerCase().replace(/\s+/g, '');
+  if (compactShow) {
+    const words = text.split(' ');
+    let acc = '';
+    for (let i = 0; i < words.length; i += 1) {
+      acc += words[i].toLowerCase();
+      if (acc === compactShow) {
+        text = words.slice(i + 1).join(' ');
+        break;
+      }
+      if (!compactShow.startsWith(acc)) break;
+    }
+  }
+  return sanitizeName(toDisplayTitle(text.replace(/^[-–—]+\s*/, '').trim()));
+}
+
+/**
+ * A folder of episodes with no SxxEyy and no season folders.
+ * The folder name is the show. Files are Season 01 in name order.
+ */
+function planFlatShowEpisode(showTitle, videoPath, resourcesDir, episodeNum) {
+  const ext = path.extname(videoPath);
+  const stem = path.basename(videoPath, ext);
+  const epCode = `S01E${String(episodeNum).padStart(2, '0')}`;
+  const epTitle = episodeTitleFromLooseName(stem, showTitle);
+  const baseName = epTitle ? `${showTitle} - ${epCode} - ${epTitle}` : `${showTitle} - ${epCode}`;
+  const dir = path.join(resourcesDir, 'TV', showTitle, 'Season 01');
+  return {
+    type: 'episode',
+    dir,
+    videoDest: path.join(dir, baseName + ext),
+    label: `TV/${showTitle}/Season 01/${baseName}${ext}`,
+    showTitle,
+    subtitleRoot: path.dirname(videoPath),
+  };
+}
+
+function buildDropJobs(rootDir, resourcesDir) {
+  const asSeries = folderLooksLikeSeries(rootDir);
+  const directVideos = listIngestVideos(rootDir).filter((videoPath) => path.dirname(videoPath) === rootDir);
+  const jobs = [];
+
+  if (!asSeries && directVideos.length >= 2) {
+    const showTitle =
+      sanitizeName(displayShowTitle(path.basename(rootDir))) ||
+      sanitizeName(path.basename(rootDir).replace(/[._]/g, ' ')) ||
+      'Unknown Show';
+    const ordered = [...directVideos].sort((a, b) =>
+      path.basename(a).localeCompare(path.basename(b), undefined, { numeric: true })
+    );
+    ordered.forEach((videoPath, index) => {
+      jobs.push({
+        videoPath,
+        plan: planFlatShowEpisode(showTitle, videoPath, resourcesDir, index + 1),
+      });
+    });
+    return jobs;
+  }
+
+  if (asSeries) {
+    for (const videoPath of listIngestVideos(rootDir)) {
+      const plan = planUnorganizedDirVideo(videoPath, rootDir, resourcesDir, {
+        insideSeries: true,
+      });
+      plan.subtitleRoot = path.dirname(videoPath);
+      jobs.push({ videoPath, plan });
+    }
+    return jobs;
+  }
+
+  const movieFolders = [];
+  for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+    const folder = path.join(rootDir, entry.name);
+    const videoPath = pickBestVideo(folder);
+    if (!videoPath) continue;
+    movieFolders.push({ folder, videoPath, name: entry.name });
+  }
+  const detected = sharedFranchise(movieFolders.map((item) => item.name));
+  const rootLabel = movieNameFromFolder(path.basename(rootDir))
+    .replace(/\((?:19|20)\d{2}\)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const franchise =
+    detected && titleKey(rootLabel) === titleKey(detected) ? sanitizeName(rootLabel) : detected;
+  for (const item of movieFolders) {
+    const plan = franchise
+      ? planFranchiseMovie(franchise, item.folder, item.videoPath, resourcesDir)
+      : planMovieFromFolder(item.folder, item.videoPath, resourcesDir);
+    jobs.push({ videoPath: item.videoPath, plan });
+  }
+  for (const videoPath of listIngestVideos(rootDir)) {
+    if (path.dirname(videoPath) !== rootDir) continue;
+    const plan = planDestination(videoPath, resourcesDir);
+    plan.subtitleRoot = rootDir;
+    jobs.push({ videoPath, plan });
+  }
+  return jobs;
+}
+
 /**
  * Organize loose media under resourcesDir.
  * @returns {{ moved: object[], skipped: object[], seriesCreated: string[] }}
@@ -807,6 +928,7 @@ function organizeMedia(resourcesDir) {
 
   for (const videoPath of videos) {
     const resolved = path.resolve(videoPath);
+    if (isInboxDropVideo(resourcesDir, resolved)) continue;
     if (seen.has(resolved)) continue;
     seen.add(resolved);
 
@@ -824,55 +946,17 @@ function organizeMedia(resourcesDir) {
     }
   }
 
-  // Unorganized root folders (e.g. resources/Jjk/Season 1/… or a stack of movie folders)
-  for (const rootDir of listUnorganizedRootDirs(resourcesDir)) {
-    const asSeries = folderLooksLikeSeries(rootDir);
-    const jobs = [];
-
-    if (asSeries) {
-      const showTitle = sanitizeName(displayShowTitle(path.basename(rootDir)));
-      const marker = path.join(rootDir, '.skip-even');
-      if (showTitle && fs.existsSync(marker)) {
-        const destDir = path.join(resourcesDir, 'TV', showTitle);
-        ensureDir(destDir);
-        const dest = path.join(destDir, '.skip-even');
-        if (!fs.existsSync(dest)) fs.copyFileSync(marker, dest);
-      }
-      for (const videoPath of listIngestVideos(rootDir)) {
-        const plan = planUnorganizedDirVideo(videoPath, rootDir, resourcesDir, {
-          insideSeries: true,
-        });
-        plan.subtitleRoot = path.dirname(videoPath);
-        jobs.push({ videoPath, plan });
-      }
-    } else {
-      const movieFolders = [];
-      for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
-        if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
-        const folder = path.join(rootDir, entry.name);
-        const videoPath = pickBestVideo(folder);
-        if (!videoPath) continue;
-        movieFolders.push({ folder, videoPath, name: entry.name });
-      }
-      const detected = sharedFranchise(movieFolders.map((item) => item.name));
-      const rootLabel = movieNameFromFolder(path.basename(rootDir))
-        .replace(/\((?:19|20)\d{2}\)/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-      const franchise =
-        detected && titleKey(rootLabel) === titleKey(detected) ? sanitizeName(rootLabel) : detected;
-      for (const item of movieFolders) {
-        const plan = franchise
-          ? planFranchiseMovie(franchise, item.folder, item.videoPath, resourcesDir)
-          : planMovieFromFolder(item.folder, item.videoPath, resourcesDir);
-        jobs.push({ videoPath: item.videoPath, plan });
-      }
-      for (const videoPath of listIngestVideos(rootDir)) {
-        if (path.dirname(videoPath) !== rootDir) continue;
-        const plan = planDestination(videoPath, resourcesDir);
-        plan.subtitleRoot = rootDir;
-        jobs.push({ videoPath, plan });
-      }
+  // inbox/Show Name/… and unorganized folders next to Movies and TV.
+  // A flat pile of videos uses the folder name as the show.
+  for (const rootDir of [...listInboxDropDirs(resourcesDir), ...listUnorganizedRootDirs(resourcesDir)]) {
+    const jobs = buildDropJobs(rootDir, resourcesDir);
+    const showTitle = jobs.map((job) => job.plan.showTitle).find(Boolean);
+    const marker = path.join(rootDir, '.skip-even');
+    if (showTitle && fs.existsSync(marker)) {
+      const destDir = path.join(resourcesDir, 'TV', showTitle);
+      ensureDir(destDir);
+      const dest = path.join(destDir, '.skip-even');
+      if (!fs.existsSync(dest)) fs.copyFileSync(marker, dest);
     }
 
     if (jobs.length === 0) continue;
@@ -1024,6 +1108,7 @@ module.exports = {
   organizeMedia,
   planDestination,
   planUnorganizedDirVideo,
+  buildDropJobs,
   planMovieFromFolder,
   sharedFranchise,
   pickBestVideo,
